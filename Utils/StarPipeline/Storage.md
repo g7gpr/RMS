@@ -1,0 +1,170 @@
+# StarPipeline Photometry Archive Storage
+
+## Status and scope
+
+This document describes the format written by `LightCurves.process` and read
+by `Query.loadObservationFile`. It documents the current implementation rather
+than a proposed future format.
+
+The persistent per-star observations are NumPy `.npy` arrays. The query reader
+depends on both their directory layout and filename metadata; changing either
+requires a compatible reader update. Temporary extracted GMN archives and
+minimal `.tar.bz2` cache files are upstream processing inputs, not the
+per-observation light-curve store described here.
+
+## Directory layout
+
+The worker writes one file per star, station, and observation session:
+
+```text
+<archive_root>/
+    <catalogue_star_name>/
+        <station_id>/
+            <session_and_metadata>.npy
+```
+
+The current worker passes `/archive/lightcurves/data/stars/star` as
+`<archive_root>`. For example:
+
+```text
+/archive/lightcurves/data/stars/star/
+    V Puppis/
+        NZ003A/
+            NZ003A_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
+```
+
+The `star` directory is the root path component; star names are subdirectories
+under it. The station directory is taken from the observation configuration.
+The query reader recursively finds `.npy` files under a star directory, or
+under specified station subdirectories.
+
+## Filename metadata
+
+The filename stem has eight underscore-separated fields:
+
+```text
+<station>_<YYYYMMDD>_<HHMMSS>_<microseconds>_
+<catalog_mag_x1e6>_<catalog_ra_x1e6>_<catalog_dec_x1e6>_
+<pixel_scale_x1000>
+```
+
+The `.npy` suffix follows the final field. For example:
+
+```text
+NZ003A_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
+```
+
+decodes as:
+
+| Component | Decoded value |
+|---|---|
+| Station | `NZ003A` |
+| Session start | `2026-11-02 14:32:10.123456` |
+| Catalogue magnitude | `4.53` |
+| Catalogue RA | `119.56549` degrees |
+| Catalogue Dec | `-49.2409` degrees |
+| Pixel scale | `1.234` in the platepar's `F_scale` units |
+
+Magnitude and coordinates are converted to integer millionths when the worker
+builds the filename. Pixel scale is rounded to integer thousandths. The query
+reader uses the timestamp and these encoded values to reconstruct fields not
+repeated in each record.
+
+## NumPy array format
+
+Each file contains a two-dimensional array with 11 columns and dtype `int16`.
+Each row is one observation. The writer builds rows in this order:
+
+| Column | Stored quantity | Encoding / reconstruction |
+|---:|---|---|
+| 0 | Offset from session start | `int((observation_jd - session_jd) * 10000)`; add `offset / 10000` days to the session JD |
+| 1 | Magnitude residual | Rounded `100 * (observed_mag - catalogue_mag)`; add `residual / 100` to catalogue magnitude |
+| 2 | Level | Measurement value, stored as an integer |
+| 3 | Amplitude | Measurement value, stored as an integer |
+| 4 | FWHM | `100 * FWHM`; divide by 100 |
+| 5 | Background | Measurement value, stored as an integer |
+| 6 | SNR | `100 * SNR`; divide by 100 |
+| 7 | Saturated-pixel count | Measurement value, stored as an integer |
+| 8 | Detected-star count | Number of stars detected in the frame |
+| 9 | Xi offset | Gnomonic offset in arcseconds |
+| 10 | Eta offset | Gnomonic offset in arcseconds |
+
+The JD offset has a nominal step of `0.0001` day (8.64 seconds); because the
+writer converts with `int`, it truncates rather than rounds. Residual magnitude
+has a nominal step of `0.01` magnitude and is rounded before storage. FWHM and
+SNR have nominal steps of `0.01` in their respective units. Xi and Eta are
+converted to `int16` when the record array is built, so their sub-arcsecond
+fraction is not preserved.
+
+All columns are cast to signed 16-bit integers by the writer. Values outside
+the representable `int16` range cannot be represented faithfully; the current
+writer does not perform explicit range checks. The stored precision and range
+should be considered when changing measurement units or encoding.
+
+## Reconstructed query observations
+
+`Query.loadObservationFile` parses the filename, loads the 11-column array,
+and converts it to a structured array with these fields:
+
+| Field | Source or conversion | Query dtype |
+|---|---|---|
+| `station` | Filename station field | Unicode, length 6 |
+| `jd` | Session timestamp converted to JD plus column 0 / 10000 | `float64` |
+| `obs_mag` | Filename catalogue magnitude plus column 1 / 100 | `float32` |
+| `cat_mag` | Filename catalogue magnitude / 1e6 | `float32` |
+| `pixel_scale` | Filename scale / 1000 | `float32` |
+| `level` | Column 2 | `int32` |
+| `amplitude` | Column 3 | `int32` |
+| `fwhm` | Column 4 / 100 | `float32` |
+| `background` | Column 5 | `int32` |
+| `snr` | Column 6 / 100 | `float32` |
+| `saturated_count` | Column 7 | `int32` |
+| `star_count` | Column 8 | `int16` |
+| `xi`, `eta` | Columns 9 and 10, in arcseconds | `float32` |
+| `ra_cat`, `dec_cat` | Filename coordinates / 1e6, in degrees | `float32` |
+| `ra_obs`, `dec_obs` | Reconstructed by inverse gnomonic projection from catalogue coordinates and Xi/Eta | `float32` |
+
+A one-dimensional 11-value array is accepted and reshaped to one row. Other
+array shapes raise `ValueError`.
+
+## Grouping observations for analysis
+
+The query layer builds an in-memory frame mapping with the structure:
+
+```python
+frame_dict[jd][station][star_name] = observation_data
+```
+
+The innermost observation data contains catalogue and observed magnitudes,
+residual, measurement/quality values, Xi/Eta, and catalogue/observed
+coordinates. References are loaded only for stations where the target has
+observations. The mapping is a transient cache on the `Query` object; it is
+not written to JSON or a separate archive.
+
+## Authoritative and derived data
+
+The worker-generated star/station/session `.npy` files and the metadata encoded
+in their filenames are the persistent source used by the current query reader.
+Structured observation arrays, frame mappings, reference selections,
+differential light curves, phase folds, and plots are derived at runtime.
+Plots are saved as image files when requested. This implementation does not
+write persistent query JSON or per-query `.tar.bz2` bundles.
+
+The separate `Cache.py` workflow downloads full GMN session archives and
+creates minimal `.tar.bz2` inputs for processing. Those cache archives are
+consumed by the worker; they are not the star-centric `.npy` observation
+format.
+
+## Implementation constraints
+
+- The reader expects the current eight-field filename stem and 11-column
+  signed `int16` array. There is no format-version field.
+- Star and station directory names are part of the lookup path.
+- The station field in the query structured dtype is limited to six Unicode
+  characters.
+- The writer's integer encoding may lose precision or exceed the signed
+  16-bit range; format changes should include validation and reader/writer
+  compatibility handling.
+
+For query behavior and return values, see
+[`API specification.md`](API%20specification.md).

@@ -1,0 +1,1004 @@
+# RPi Meteor Station
+# Copyright (C) 2026 David Rollinson
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""Internal proof-of-concept web interface for StarPipeline queries."""
+
+import argparse
+import base64
+import binascii
+import csv
+import hmac
+import json
+import math
+import os
+import shutil
+import tarfile
+import tempfile
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+
+import RMS.ConfigReader as cr
+from RMS.Formats.StarCatalogQueries import Catalog
+from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
+from Utils.StarPipeline.Plots import plotQueryLayout
+from Utils.StarPipeline.Query import Query
+
+
+_PLOT_LOCK = threading.Lock()
+_VARIABLE_STARS_CSV = (
+    Path(__file__).resolve().parents[2]
+    / "share"
+    / "variable_stars"
+    / "VariableStars.csv"
+)
+
+
+_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StarPipeline Photometry Query</title>
+  <style>
+    body { font: 16px system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #202124; }
+    fieldset { margin: 1rem 0; border: 1px solid #bbb; border-radius: 6px; }
+    label { display: inline-block; margin: .35rem .7rem .35rem 0; }
+    input, select, button { font: inherit; padding: .35rem; }
+    input[type=number] { width: 10rem; }
+    button { cursor: pointer; }
+    .star-list { display: grid; gap: .35rem; margin: .75rem 0; }
+    .star-option { border-bottom: 1px solid #eee; padding: .35rem; }
+    .status { white-space: pre-wrap; margin: 1rem 0; color: #333; }
+    .error { color: #a00; }
+    img { max-width: 100%; height: auto; }
+    #results { margin-top: 1.5rem; }
+  </style>
+</head>
+<body>
+  <h1>StarPipeline Photometry Query</h1>
+  <p>Enter coordinates in degrees. Catalogue candidates within 0.1° are listed brightest first.</p>
+  <form id="variable-star-form">
+    <label>Known variable star
+      <select id="variable-star-select">
+        <option value="">Loading variable stars…</option>
+      </select>
+    </label>
+    <button id="load-variable-star" type="submit">Find selected star</button>
+  </form>
+  <form id="coordinates-form">
+    <label>RA (degrees) <input name="ra" type="number" step="any" min="0" max="360" required></label>
+    <label>Dec (degrees) <input name="dec" type="number" step="any" min="-90" max="90" required></label>
+    <button>Find target stars</button>
+  </form>
+
+  <section id="target-section" hidden>
+    <h2>Target</h2>
+    <label>Choose catalogue star <select id="target-select"></select></label>
+  </section>
+
+  <section id="query-section" hidden>
+    <h2>References and plot settings</h2>
+    <p>Defaults are selected automatically. Uncheck or check stars to choose the ensemble.</p>
+    <div id="default-references" class="star-list"></div>
+    <fieldset>
+      <legend>Add a custom reference by coordinates</legend>
+      <label>RA <input id="reference-ra" type="number" step="any" min="0" max="360"></label>
+      <label>Dec <input id="reference-dec" type="number" step="any" min="-90" max="90"></label>
+      <button id="find-reference" type="button">Find reference candidates</button>
+      <label id="custom-candidates-label" hidden>Candidate
+        <select id="custom-candidates"></select>
+      </label>
+      <button id="add-reference" type="button" hidden>Add selected reference</button>
+    </fieldset>
+    <div id="custom-references" class="star-list"></div>
+    <label>Period (days) <input id="period" type="number" step="any" min="0" required></label>
+    <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
+    <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
+    <button id="run-query" type="button">Run query</button>
+  </section>
+  <div id="status" class="status" role="status"></div>
+  <section id="results" hidden>
+    <h2>Query plot</h2>
+    <div id="metadata"></div>
+    <img id="plot" alt="Photometry query plot">
+    <p><a id="data-download" hidden download>Download query data (.tar.bz2)</a></p>
+  </section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let targetCandidates = [];
+let defaultReferences = [];
+let customReferences = [];
+let selectedTarget = null;
+let pollTimer = null;
+let variableStars = [];
+let targetRequestId = 0;
+let activeQueryId = null;
+
+function invalidateActiveQuery() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  activeQueryId = null;
+  $('results').hidden = true;
+  $('data-download').hidden = true;
+}
+
+function showError(error) {
+  $('status').textContent = error.message || String(error);
+  $('status').className = 'status error';
+}
+function setStatus(message) {
+  $('status').textContent = message;
+  $('status').className = 'status';
+}
+async function postJson(path, data) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(data)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Request failed');
+  return result;
+}
+function candidateLabel(star) {
+  return `${star.name} — mag ${star.mag.toFixed(2)}, ${star.separation_deg.toFixed(4)}°`;
+}
+function renderReferenceList(container, references, kind) {
+  container.replaceChildren();
+  references.forEach((star, index) => {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'star-option';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = true;
+    checkbox.dataset.kind = kind;
+    checkbox.dataset.index = String(index);
+    wrapper.append(checkbox, document.createTextNode(' ' + candidateLabel(star)));
+    container.append(wrapper);
+  });
+}
+function chosenReferences() {
+  const selected = [];
+  document.querySelectorAll('.star-option input:checked').forEach((checkbox) => {
+    const list = checkbox.dataset.kind === 'default' ? defaultReferences : customReferences;
+    selected.push(list[Number(checkbox.dataset.index)]);
+  });
+  return selected;
+}
+
+async function findTargetCandidates(ra, dec, preferNearest = false) {
+  const requestId = ++targetRequestId;
+  invalidateActiveQuery();
+  selectedTarget = null;
+  $('query-section').hidden = true;
+  $('target-section').hidden = true;
+  setStatus('Searching catalogue…');
+  const result = await postJson('/api/candidates', {ra, dec});
+  if (requestId !== targetRequestId) return;
+  targetCandidates = result.candidates;
+  if (!targetCandidates.length) throw new Error('No catalogue stars found within 0.1°.');
+  $('target-select').replaceChildren();
+  targetCandidates.forEach((star, index) => {
+    const option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = candidateLabel(star);
+    $('target-select').append(option);
+  });
+  const defaultIndex = preferNearest
+    ? targetCandidates.reduce(
+        (nearestIndex, star, index, candidates) =>
+          star.separation_deg < candidates[nearestIndex].separation_deg
+            ? index
+            : nearestIndex,
+        0
+      )
+    : 0;
+  $('target-select').value = String(defaultIndex);
+  $('target-section').hidden = false;
+  await loadSelectedTargetReferences(requestId);
+  if (requestId === targetRequestId) {
+    setStatus(`Found ${targetCandidates.length} catalogue star(s), ordered by magnitude.`);
+  }
+}
+
+async function loadSelectedTargetReferences(requestId) {
+  const target = targetCandidates[Number($('target-select').value)];
+  if (!target) return;
+  selectedTarget = target;
+  setStatus('Finding available default references…');
+  const result = await postJson('/api/references', {target});
+  if (requestId !== targetRequestId || selectedTarget !== target) return;
+  defaultReferences = result.references;
+  customReferences = [];
+  renderReferenceList($('default-references'), defaultReferences, 'default');
+  renderReferenceList($('custom-references'), customReferences, 'custom');
+  $('query-section').hidden = false;
+  setStatus(defaultReferences.length
+    ? `Loaded ${defaultReferences.length} default reference star(s).`
+    : 'No default references with archived observations were found. Add one by coordinates.');
+}
+
+async function loadVariableStars() {
+  const response = await fetch('/api/variable-stars');
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Could not load variable stars.');
+  variableStars = result.stars;
+  const select = $('variable-star-select');
+  select.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select a known variable star';
+  select.append(placeholder);
+  variableStars.forEach((star, index) => {
+    const option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = `${star.name} — ${star.period_days} d`;
+    select.append(option);
+  });
+  if (result.skipped_count) {
+    setStatus(`${result.skipped_count} invalid variable-star CSV entr${result.skipped_count === 1 ? 'y was' : 'ies were'} skipped.`);
+  }
+}
+
+$('variable-star-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const selectedIndex = $('variable-star-select').value;
+    const star = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
+    if (!star) throw new Error('Select a known variable star first.');
+    $('period').value = String(star.period_days);
+    await findTargetCandidates(star.ra, star.dec, true);
+  } catch (error) { showError(error); }
+});
+
+loadVariableStars().catch(showError);
+
+$('coordinates-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const data = new FormData(event.currentTarget);
+    await findTargetCandidates(Number(data.get('ra')), Number(data.get('dec')));
+  } catch (error) { showError(error); }
+});
+
+$('target-select').addEventListener('change', async () => {
+  const requestId = ++targetRequestId;
+  invalidateActiveQuery();
+  $('query-section').hidden = true;
+  try {
+    await loadSelectedTargetReferences(requestId);
+  } catch (error) { showError(error); }
+});
+
+$('find-reference').addEventListener('click', async () => {
+  try {
+    const ra = Number($('reference-ra').value);
+    const dec = Number($('reference-dec').value);
+    const result = await postJson('/api/candidates', {ra, dec});
+    if (!result.candidates.length) throw new Error('No catalogue stars found within 0.1° of those coordinates.');
+    $('custom-candidates').replaceChildren();
+    result.candidates.forEach((star, index) => {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = candidateLabel(star);
+      $('custom-candidates').append(option);
+    });
+    window.pendingCustomCandidates = result.candidates;
+    $('custom-candidates-label').hidden = false;
+    $('add-reference').hidden = false;
+    setStatus('Choose the catalogue star to add as a reference.');
+  } catch (error) { showError(error); }
+});
+
+$('add-reference').addEventListener('click', () => {
+  const candidate = window.pendingCustomCandidates[Number($('custom-candidates').value)];
+  if (candidate.name === selectedTarget.name) {
+    showError(new Error('The target cannot also be a reference.'));
+    return;
+  }
+  if (customReferences.some((star) => star.name === candidate.name) ||
+      defaultReferences.some((star) => star.name === candidate.name)) {
+    showError(new Error('That star is already selected as a reference.'));
+    return;
+  }
+  customReferences.push(candidate);
+  renderReferenceList($('custom-references'), customReferences, 'custom');
+  setStatus(`Added ${candidate.name} as a reference.`);
+});
+
+$('run-query').addEventListener('click', async () => {
+  try {
+    const requestId = targetRequestId;
+    const target = selectedTarget;
+    const period = Number($('period').value);
+    const bins = Number($('bins').value);
+    const references = chosenReferences();
+    if (!target) throw new Error('Find and select a target star first.');
+    if (!Number.isFinite(period) || period <= 0) throw new Error('Period must be greater than zero.');
+    if (!Number.isInteger(bins) || bins < 1 || bins > 2000) throw new Error('Bins must be an integer from 1 to 2000.');
+    if (!references.length) throw new Error('Select at least one reference star.');
+    invalidateActiveQuery();
+    setStatus('Starting query…');
+    const job = await postJson('/api/query', {
+      target,
+      references,
+      period_days: period,
+      phase_bins: bins,
+      include_station_map: $('include-station-map').checked
+    });
+    if (requestId !== targetRequestId || selectedTarget !== target) return;
+    activeQueryId = job.id;
+    setStatus(`Query ${job.id} is running…`);
+    const poll = async () => {
+      try {
+        const status = await fetch(`/api/jobs/${encodeURIComponent(job.id)}`).then((r) => r.json());
+        if (activeQueryId !== job.id) return;
+        if (status.status === 'failed') {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          activeQueryId = null;
+          showError(new Error(status.error));
+        } else if (status.status === 'complete') {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          activeQueryId = null;
+          $('plot').src = `/plots/${encodeURIComponent(job.id)}.png`;
+          $('data-download').href = `/data/${encodeURIComponent(job.id)}.tar.bz2`;
+          $('data-download').hidden = false;
+          $('metadata').textContent =
+            `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
+            `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins}`;
+          $('results').hidden = false;
+          setStatus('Query complete.');
+        }
+      } catch (error) {
+        if (activeQueryId === job.id) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          activeQueryId = null;
+          showError(error);
+        }
+      }
+    };
+    pollTimer = setInterval(poll, 1000);
+    poll();
+  } catch (error) { showError(error); }
+});
+</script>
+</body>
+</html>
+"""
+
+
+def _validate_coordinates(ra, dec):
+    """Convert and validate an RA/Dec pair in degrees."""
+    try:
+        ra = float(ra)
+        dec = float(dec)
+    except (TypeError, ValueError) as error:
+        raise ValueError("RA and Dec must be numeric degrees") from error
+    if not math.isfinite(ra) or not 0.0 <= ra <= 360.0:
+        raise ValueError("RA must be between 0 and 360 degrees")
+    if not math.isfinite(dec) or not -90.0 <= dec <= 90.0:
+        raise ValueError("Dec must be between -90 and 90 degrees")
+    return ra, dec
+
+
+def _catalog_candidates(catalog, ra, dec):
+    """Return all catalogue stars within 0.1 degrees, brightest first."""
+    ra, dec = _validate_coordinates(ra, dec)
+    stars = catalog.queryRaDec(
+        ra,
+        dec,
+        radius_deg=0.1,
+        n_brightest=len(catalog.names),
+    )[0]
+    return [
+        {
+            "name": star[0],
+            "ra": float(star[1]),
+            "dec": float(star[2]),
+            "mag": float(star[3]),
+            "separation_deg": float(star[4]),
+        }
+        for star in stars
+    ]
+
+
+def _load_variable_stars(csv_path=_VARIABLE_STARS_CSV):
+    """Load valid target coordinates and periods from the shared CSV."""
+    required_columns = {"target_star", "target_ra", "target_dec", "period_days"}
+    stars = []
+    skipped_count = 0
+    with open(csv_path, newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames is None or not required_columns.issubset(reader.fieldnames):
+            raise ValueError(
+                "Variable-star CSV must contain target_star, target_ra, "
+                "target_dec, and period_days columns"
+            )
+
+        for row in reader:
+            try:
+                name = (row.get("target_star") or "").strip()
+                ra, dec = _validate_coordinates(
+                    row.get("target_ra"),
+                    row.get("target_dec"),
+                )
+                period_days = float(row["period_days"])
+                if not name or not math.isfinite(period_days) or period_days <= 0:
+                    raise ValueError("Invalid variable-star name or period")
+            except (TypeError, ValueError):
+                skipped_count += 1
+                continue
+            stars.append(
+                {
+                    "name": name,
+                    "ra": ra,
+                    "dec": dec,
+                    "period_days": period_days,
+                }
+            )
+    return stars, skipped_count
+
+
+def _candidate_by_identity(catalog, candidate):
+    """Validate a submitted candidate against the catalogue's 0.1-degree set."""
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("name"), str):
+        raise ValueError("A catalogue candidate with name and coordinates is required")
+    ra, dec = _validate_coordinates(candidate.get("ra"), candidate.get("dec"))
+    matches = _catalog_candidates(catalog, ra, dec)
+    for star in matches:
+        if star["name"] == candidate["name"]:
+            return star
+    raise ValueError(
+        "Catalogue star {!r} is not within 0.1 degrees of the submitted coordinates".format(
+            candidate["name"]
+        )
+    )
+
+
+def _reference_options(query, catalog):
+    """Select and describe up to five eligible default reference stars."""
+    names = query.selectReferenceStars(min_observations=1, n_references=5)
+    candidates = catalog.queryRaDec(
+        query.target_ra,
+        query.target_dec,
+        radius_deg=10.0,
+        n_brightest=100,
+    )[0]
+    by_name = {
+        star[0]: {
+            "name": star[0],
+            "ra": float(star[1]),
+            "dec": float(star[2]),
+            "mag": float(star[3]),
+            "separation_deg": float(star[4]),
+        }
+        for star in candidates
+    }
+    return [by_name[name] for name in names if name in by_name]
+
+
+def create_handler(catalog, archive_path, output_dir, username, password):
+    """Create an authenticated handler bound to a catalogue and archive config.
+
+    Arguments:
+        catalog: [Catalog] Catalogue used for coordinate resolution.
+        archive_path: [str or Path] Star archive root.
+        output_dir: [str or Path] Directory for generated plots.
+        username: [str] Required HTTP Basic username.
+        password: [str] Required HTTP Basic password.
+
+    Return:
+        [type] A ``BaseHTTPRequestHandler`` subclass for the configured app.
+    """
+    output_dir = Path(output_dir).expanduser()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    variable_stars, skipped_variable_stars = _load_variable_stars()
+    jobs = {}
+    jobs_lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _authorized(self):
+            """Require valid HTTP Basic credentials for this request."""
+            authorization = self.headers.get("Authorization", "")
+            scheme, separator, credentials = authorization.partition(" ")
+            if not separator or scheme.lower() != "basic":
+                return False
+            try:
+                decoded = base64.b64decode(credentials, validate=True).decode("utf-8")
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                return False
+            supplied_username, separator, supplied_password = decoded.partition(":")
+            if not separator:
+                return False
+            username_matches = hmac.compare_digest(
+                supplied_username.encode("utf-8"),
+                username.encode("utf-8"),
+            )
+            password_matches = hmac.compare_digest(
+                supplied_password.encode("utf-8"),
+                password.encode("utf-8"),
+            )
+            return username_matches and password_matches
+
+        def _require_authentication(self):
+            """Send a Basic challenge when the request lacks valid credentials."""
+            if self._authorized():
+                return True
+            body = json.dumps({"error": "Authentication required"}).encode("utf-8")
+            self.send_response(401)
+            self.send_header(
+                "WWW-Authenticate",
+                'Basic realm="StarPipeline", charset="UTF-8"',
+            )
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+
+        def _send_json(self, status_code, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 65536:
+                raise ValueError("Request body must be between 1 byte and 64 KiB")
+            try:
+                data = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise ValueError("Request body must be valid JSON") from error
+            if not isinstance(data, dict):
+                raise ValueError("JSON request body must be an object")
+            return data
+
+        def do_GET(self):
+            if not self._require_authentication():
+                return
+            parsed_path = urlparse(self.path)
+            if parsed_path.path == "/":
+                body = _HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed_path.path == "/api/variable-stars":
+                self._send_json(
+                    200,
+                    {
+                        "stars": variable_stars,
+                        "skipped_count": skipped_variable_stars,
+                    },
+                )
+                return
+
+            if parsed_path.path.startswith("/api/jobs/"):
+                job_id = unquote(parsed_path.path.rsplit("/", 1)[-1])
+                with jobs_lock:
+                    job = jobs.get(job_id)
+                    if job is not None:
+                        job = dict(job)
+                if job is None:
+                    self._send_json(404, {"error": "Query job not found"})
+                else:
+                    job.pop("plot_path", None)
+                    job.pop("data_path", None)
+                    self._send_json(200, job)
+                return
+
+            if parsed_path.path.startswith("/plots/") and parsed_path.path.endswith(".png"):
+                job_id = unquote(parsed_path.path[len("/plots/"):-len(".png")])
+                with jobs_lock:
+                    job = jobs.get(job_id)
+                    plot_path = job.get("plot_path") if job else None
+                    is_complete = job and job["status"] == "complete"
+                if not is_complete or plot_path is None:
+                    self._send_json(404, {"error": "Plot is not available"})
+                    return
+                try:
+                    body = Path(plot_path).read_bytes()
+                except OSError:
+                    self._send_json(404, {"error": "Plot file is no longer available"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed_path.path.startswith("/data/") and parsed_path.path.endswith(".tar.bz2"):
+                job_id = unquote(parsed_path.path[len("/data/"):-len(".tar.bz2")])
+                with jobs_lock:
+                    job = jobs.get(job_id)
+                    data_path = job.get("data_path") if job else None
+                    is_complete = job and job["status"] == "complete"
+                if not is_complete or data_path is None:
+                    self._send_json(404, {"error": "Query data is not available"})
+                    return
+                try:
+                    data_file = open(data_path, "rb")
+                except OSError:
+                    self._send_json(404, {"error": "Query data archive is no longer available"})
+                    return
+                with data_file:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-bzip2")
+                    self.send_header(
+                        "Content-Disposition",
+                        'attachment; filename="{}"'.format(
+                            Path(data_path).name.replace('"', "")
+                        ),
+                    )
+                    self.send_header("Content-Length", str(os.fstat(data_file.fileno()).st_size))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    shutil.copyfileobj(data_file, self.wfile)
+                return
+
+            self._send_json(404, {"error": "Not found"})
+
+        def do_POST(self):
+            if not self._require_authentication():
+                return
+            parsed_path = urlparse(self.path)
+            try:
+                data = self._read_json()
+                if parsed_path.path == "/api/candidates":
+                    candidates = _catalog_candidates(
+                        catalog,
+                        data.get("ra"),
+                        data.get("dec"),
+                    )
+                    self._send_json(200, {"candidates": candidates})
+                    return
+
+                if parsed_path.path == "/api/references":
+                    target = _candidate_by_identity(catalog, data.get("target"))
+                    query = Query(
+                        target["ra"],
+                        target["dec"],
+                        catalog=catalog,
+                        archive_path=archive_path,
+                        target_name=target["name"],
+                    )
+                    self._send_json(
+                        200,
+                        {"references": _reference_options(query, catalog)},
+                    )
+                    return
+
+                if parsed_path.path == "/api/query":
+                    target = _candidate_by_identity(catalog, data.get("target"))
+                    period_days = float(data.get("period_days"))
+                    raw_phase_bins = data.get("phase_bins")
+                    phase_bins = int(raw_phase_bins)
+                    references = data.get("references")
+                    include_station_map = data.get("include_station_map", False)
+                    if not math.isfinite(period_days) or period_days <= 0:
+                        raise ValueError("Period must be a positive finite number")
+                    if not isinstance(include_station_map, bool):
+                        raise ValueError("include_station_map must be a boolean")
+                    if (
+                        isinstance(raw_phase_bins, bool)
+                        or phase_bins != float(raw_phase_bins)
+                        or phase_bins < 1
+                        or phase_bins > 2000
+                    ):
+                        raise ValueError("Phase bins must be from 1 to 2000")
+                    if not isinstance(references, list) or not references:
+                        raise ValueError("At least one reference star must be selected")
+
+                    selected_references = []
+                    for submitted_reference in references:
+                        reference = _candidate_by_identity(catalog, submitted_reference)
+                        if reference["name"] == target["name"]:
+                            raise ValueError("The target cannot also be a reference")
+                        if reference["name"] not in {
+                            item["name"] for item in selected_references
+                        }:
+                            selected_references.append(reference)
+
+                    query = Query(
+                        target["ra"],
+                        target["dec"],
+                        catalog=catalog,
+                        archive_path=archive_path,
+                        target_name=target["name"],
+                    )
+                    query.applyReferenceStars(
+                        [reference["name"] for reference in selected_references]
+                    )
+                    method = (
+                        "single_reference"
+                        if len(selected_references) == 1
+                        else "ensemble_mean"
+                    )
+                    job_id = uuid.uuid4().hex
+                    plot_path = output_dir / "{}.png".format(job_id)
+                    data_path = output_dir / "{}.tar.bz2".format(job_id)
+                    job = {
+                        "id": job_id,
+                        "status": "queued",
+                        "target_name": query.target_name,
+                        "reference_names": query.reference_names,
+                        "period_days": period_days,
+                        "phase_bins": phase_bins,
+                        "method": method,
+                        "include_station_map": include_station_map,
+                        "plot_path": str(plot_path),
+                        "data_path": str(data_path),
+                        "error": None,
+                    }
+                    with jobs_lock:
+                        jobs[job_id] = job
+                    worker = threading.Thread(
+                        target=_run_query,
+                        args=(
+                            job_id,
+                            query,
+                            period_days,
+                            phase_bins,
+                            method,
+                            include_station_map,
+                            plot_path,
+                            data_path,
+                            jobs,
+                            jobs_lock,
+                        ),
+                        daemon=True,
+                    )
+                    worker.start()
+                    self._send_json(202, {"id": job_id, "status": "queued"})
+                    return
+
+                self._send_json(404, {"error": "Not found"})
+            except (TypeError, ValueError) as error:
+                self._send_json(400, {"error": str(error)})
+            except Exception as error:
+                print("StarPipeline web request failed: {}".format(error))
+                self._send_json(500, {"error": "Internal query service error"})
+
+        def log_message(self, format_string, *args):
+            print("{} - {}".format(self.address_string(), format_string % args))
+
+    return Handler
+
+
+def _run_query(
+    job_id,
+    query,
+    period_days,
+    phase_bins,
+    method,
+    include_station_map,
+    plot_path,
+    data_path,
+    jobs,
+    jobs_lock,
+):
+    """Generate the plot for one background job and update its status."""
+    with jobs_lock:
+        jobs[job_id]["status"] = "running"
+    figure = None
+    try:
+        with _PLOT_LOCK:
+            figure = plotQueryLayout(
+                query,
+                period_days=period_days,
+                method=method,
+                phase_bins=phase_bins,
+                include_station_map=include_station_map,
+                output_dir=plot_path.parent,
+                output_filename=plot_path.name,
+            )
+            plt.close(figure)
+        _write_query_archive(query, data_path)
+        with jobs_lock:
+            jobs[job_id]["status"] = "complete"
+    except Exception as error:
+        with _PLOT_LOCK:
+            if figure is not None:
+                plt.close(figure)
+        with jobs_lock:
+            jobs[job_id]["status"] = "failed"
+            jobs[job_id]["error"] = str(error)
+
+
+def _write_query_archive(query, archive_path):
+    """Write all loader observations to a JD/star-keyed tar.bz2 archive.
+
+    The JSON structure is ``{jd: {star: [observation, ...]}}``. The inner
+    list preserves separate station measurements when more than one station
+    reports the same star at the same Julian date.
+    """
+    archive_path = Path(archive_path)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_json = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=str(archive_path.parent),
+            prefix="star_pipeline_data_",
+            suffix=".json",
+            delete=False,
+        ) as json_file:
+            temporary_json = Path(json_file.name)
+            json_file.write("{")
+            first_jd = True
+            observation_fields = (
+                "obs_mag",
+                "cat_mag",
+                "pixel_scale",
+                "level",
+                "amplitude",
+                "fwhm",
+                "background",
+                "snr",
+                "saturated_count",
+                "star_count",
+                "xi",
+                "eta",
+                "ra_cat",
+                "dec_cat",
+                "ra_obs",
+                "dec_obs",
+            )
+            frame_dict = query._build_frame_dict()
+            for jd in sorted(frame_dict):
+                stations = frame_dict[jd]
+                stars = {}
+                for station, frame in stations.items():
+                    for star_name, values in frame.items():
+                        observation = {
+                            "station": station,
+                            "jd": jd,
+                        }
+                        observation.update(
+                            (
+                                field,
+                                values[field]
+                                if not isinstance(values[field], float)
+                                or math.isfinite(values[field])
+                                else None,
+                            )
+                            for field in observation_fields
+                        )
+                        stars.setdefault(star_name, []).append(observation)
+                if not first_jd:
+                    json_file.write(",")
+                json.dump(str(jd), json_file)
+                json_file.write(":")
+                json.dump(stars, json_file, indent=4, allow_nan=False)
+                first_jd = False
+            json_file.write("}")
+
+        with tarfile.open(str(archive_path), mode="w:bz2") as archive:
+            archive.add(str(temporary_json), arcname="observations.json")
+    except Exception:
+        try:
+            archive_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    finally:
+        if temporary_json is not None:
+            try:
+                temporary_json.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def main(argv=None):
+    """Start the internal StarPipeline web application.
+
+    Arguments:
+        argv: [list or None] Optional command-line arguments.
+
+    Return:
+        None
+
+    Raises:
+        OSError: If the configured output directory cannot be created or the
+            server cannot bind to the requested address.
+    """
+    parser = argparse.ArgumentParser(
+        description="Run the internal StarPipeline photometry web app."
+    )
+    parser.add_argument(
+        "-c",
+        "--config",
+        nargs=1,
+        metavar="CONFIG_PATH",
+        help="Path to a config file; defaults to .config in the current directory.",
+    )
+    parser.add_argument(
+        "--archive-path",
+        default=LIGHT_CURVE_TEMPLATE_PATH,
+        help="Root directory containing star/station observation archives.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="/archive/lightcurves/plots/webapp",
+        help="Directory for generated query plots.",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address (defaults to localhost for internal use).",
+    )
+    parser.add_argument("--port", type=int, default=8080, help="HTTP port.")
+    args = parser.parse_args(argv)
+
+    username = os.environ.get("STARPIPELINE_WEB_USERNAME")
+    password = os.environ.get("STARPIPELINE_WEB_PASSWORD")
+    if not username or not password:
+        parser.error(
+            "Set STARPIPELINE_WEB_USERNAME and STARPIPELINE_WEB_PASSWORD "
+            "environment variables before starting the server."
+        )
+    if ":" in username:
+        parser.error("STARPIPELINE_WEB_USERNAME must not contain ':'")
+
+    config_path = args.config[0] if args.config else os.path.join(os.getcwd(), ".config")
+    config = cr.parse(os.path.expanduser(config_path))
+    catalog = Catalog(config)
+    archive_path = os.path.expanduser(args.archive_path)
+    output_dir = os.path.expanduser(args.output_dir)
+
+    server = ThreadingHTTPServer(
+        (args.host, args.port),
+        create_handler(catalog, archive_path, output_dir, username, password),
+    )
+    print("StarPipeline web app listening on http://{}:{}".format(*server.server_address))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Shutting down StarPipeline web app")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,995 @@
+# RPi Meteor Station
+# Copyright (C) 2026 David Rollinson
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+import os
+import numpy as np
+import datetime
+import json
+import tarfile
+
+import RMS.ConfigReader as cr
+
+from pathlib import Path
+from RMS.Astrometry.Conversions import datetime2JD
+from Utils.StarPipeline.LightCurves import decodeOffsetGnomonic, LIGHT_CURVE_TEMPLATE_PATH
+from RMS.Formats.StarCatalogQueries import Catalog
+
+
+class Query:
+    """Scientific interface for GMN photometry archive queries.
+
+    Coordinates are used to identify the target; storage layout and file
+    formats are deliberately hidden behind this object.
+    """
+
+    _DIFFERENTIAL_METHODS = (
+        "ensemble_mean",
+        "ensemble_median",
+        "single_reference",
+    )
+    OBSERVATION_DTYPE = np.dtype([
+        ("station", "U6"),
+        ("jd", np.float64),
+        ("obs_mag", np.float32),
+        ("cat_mag", np.float32),
+        ("pixel_scale", np.float32),
+        ("level", np.int32),
+        ("amplitude", np.int32),
+        ("fwhm", np.float32),
+        ("background", np.int32),
+        ("snr", np.float32),
+        ("saturated_count", np.int32),
+        ("star_count", np.int16),
+        ("xi", np.float32),
+        ("eta", np.float32),
+        ("ra_cat", np.float32),
+        ("dec_cat", np.float32),
+        ("ra_obs", np.float32),
+        ("dec_obs", np.float32),
+    ])
+
+    def __init__(
+        self,
+        ra,
+        dec,
+        earliest_jd=None,
+        latest_jd=None,
+        catalog=None,
+        config=None,
+        archive_path=None,
+        target_name=None,
+    ):
+        """Create a photometry query for a catalogue target at a position.
+
+        Arguments:
+            ra: [float] Target right ascension in degrees.
+            dec: [float] Target declination in degrees.
+
+        Keyword arguments:
+            earliest_jd: [float or None] Earliest Julian date to include.
+            latest_jd: [float or None] Latest Julian date to include.
+            catalog: [Catalog or None] Catalogue instance used to resolve stars.
+            config: [Config or None] Configuration used to create a catalogue
+                when ``catalog`` is not supplied.
+            archive_path: [str or Path or None] Root directory containing the
+                star/station/session observation archive.
+            target_name: [str or None] Optional exact catalogue name to resolve
+                at the supplied position. If omitted, the catalogue's first
+                result within the expanding search radius is used.
+
+        Return:
+            None
+
+        Raises:
+            ValueError: If the date range is reversed or no catalogue target is
+                found near the requested coordinates.
+        """
+        self.ra = float(ra)
+        self.dec = float(dec)
+        self.earliest_jd = earliest_jd
+        self.latest_jd = latest_jd
+        self.archive_path = Path(
+            archive_path if archive_path is not None else LIGHT_CURVE_TEMPLATE_PATH
+        )
+
+        if earliest_jd is not None and latest_jd is not None:
+            if float(earliest_jd) > float(latest_jd):
+                raise ValueError("earliest_jd must not be greater than latest_jd")
+
+        self.catalog = catalog
+        if self.catalog is None:
+            if config is None:
+                config = cr.parse(os.path.join(os.getcwd(), ".config"))
+            self.catalog = Catalog(config)
+
+        self.target_name = None
+        self._requested_target_name = target_name
+        self.target_ra = None
+        self.target_dec = None
+        self.target_mag = None
+        self.reference_names = []
+
+        self._resolve_target()
+        self._frame_dict = None
+
+    def _resolve_target(self):
+        """Resolve the requested coordinates to a catalogue object.
+
+        With an explicit target name, the catalogue is searched within 0.1
+        degrees and that exact result is selected. Otherwise, the search radius
+        expands from 0.1 to 10 degrees and the catalogue's first result is
+        selected. The resolved name, coordinates, and magnitude are stored on
+        the query instance.
+
+        Arguments:
+            None
+
+        Return:
+            None
+
+        Raises:
+            ValueError: If the requested catalogue object is not found within
+                the applicable search radius.
+        """
+        if self._requested_target_name is not None:
+            result = self.catalog.queryRaDec(
+                self.ra,
+                self.dec,
+                radius_deg=0.1,
+                n_brightest=len(self.catalog.names),
+            )[0]
+            candidates = [
+                candidate
+                for candidate in result
+                if candidate[0] == self._requested_target_name
+            ]
+            if not candidates:
+                raise ValueError(
+                    "Catalogue object {!r} was not found within 0.1 degrees "
+                    "of RA={:.6f}, Dec={:.6f}".format(
+                        self._requested_target_name,
+                        self.ra,
+                        self.dec,
+                    )
+                )
+            target = candidates[0]
+            self.target_name = target[0]
+            self.target_ra = float(target[1])
+            self.target_dec = float(target[2])
+            self.target_mag = float(target[3])
+            return
+
+        candidates = None
+        for radius in (0.1, 1.0, 10.0):
+            result = self.catalog.queryRaDec(
+                self.ra,
+                self.dec,
+                radius_deg=radius,
+                n_brightest=1,
+            )[0]
+            if result:
+                candidates = result
+                break
+
+        if not candidates:
+            raise ValueError(
+                "No catalogue object found near RA={:.6f}, Dec={:.6f}".format(
+                    self.ra,
+                    self.dec
+                )
+            )
+
+        name, ra, dec, mag, _, _, _, _ = candidates[0]
+        self.target_name = name
+        self.target_ra = float(ra)
+        self.target_dec = float(dec)
+        self.target_mag = float(mag)
+
+    def setDateRange(self, earliest_jd=None, latest_jd=None):
+        """Set inclusive Julian-date limits and invalidate cached frame data.
+
+        Keyword arguments:
+            earliest_jd: [float or None] Earliest Julian date to include. If
+                omitted, the current lower bound is retained.
+            latest_jd: [float or None] Latest Julian date to include. If
+                omitted, the current upper bound is retained.
+
+        Return:
+            [Query] This query instance, to support method chaining.
+
+        Raises:
+            ValueError: If the resulting earliest date is later than the latest.
+        """
+        if earliest_jd is not None:
+            self.earliest_jd = earliest_jd
+        if latest_jd is not None:
+            self.latest_jd = latest_jd
+        if (
+            self.earliest_jd is not None
+            and self.latest_jd is not None
+            and float(self.earliest_jd) > float(self.latest_jd)
+        ):
+            raise ValueError("earliest_jd must not be greater than latest_jd")
+        self._frame_dict = None
+        return self
+
+    def _date_mask(self, observations):
+        """Build a Boolean mask for observations within the configured dates.
+
+        Arguments:
+            observations: [np.ndarray] Structured observations with a ``jd``
+                field.
+
+        Return:
+            [np.ndarray] Boolean array that is true for included observations.
+        """
+        mask = np.ones(len(observations), dtype=bool)
+        if self.earliest_jd is not None:
+            mask &= observations["jd"] >= float(self.earliest_jd)
+        if self.latest_jd is not None:
+            mask &= observations["jd"] <= float(self.latest_jd)
+        return mask
+
+    @staticmethod
+    def loadObservationFile(filename):
+        """Decode one authoritative NumPy archive file into observations.
+
+        Arguments:
+            filename: [str or Path] Path to an archive ``.npy`` file. Its name
+                supplies station, session time, catalogue coordinates and
+                magnitude, while its 11 columns contain measured data.
+
+        Return:
+            [np.ndarray] Structured observations using ``OBSERVATION_DTYPE``.
+
+        Raises:
+            ValueError: If the array does not contain exactly 11 columns.
+            OSError: If the file cannot be read.
+        """
+        filename = Path(filename)
+        station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
+            filename.stem.split("_")
+        )
+        session_date = datetime.datetime.strptime(
+            f"{date_str}_{time_str}_{usec_str}",
+            "%Y%m%d_%H%M%S_%f",
+        )
+        cat_mag = int(cat_mag_str) / 1e6
+        cat_ra = int(cat_ra_str) / 1e6
+        cat_dec = int(cat_dec_str) / 1e6
+        pixel_scale = int(scale_str) / 1000
+
+        data = np.load(filename)
+        if data.ndim == 1:
+            data = data.reshape(1, -1)
+        if data.ndim != 2 or data.shape[1] != 11:
+            raise ValueError(
+                f"Unexpected array shape {data.shape} in {filename}"
+            )
+
+        observations = np.empty(len(data), dtype=Query.OBSERVATION_DTYPE)
+        observations["station"] = station
+        observations["jd"] = (
+            datetime2JD(session_date) + data[:, 0].astype(np.float64) / 10000.0
+        )
+        observations["obs_mag"] = cat_mag + data[:, 1] / 100.0
+        observations["cat_mag"] = cat_mag
+        observations["pixel_scale"] = pixel_scale
+        observations["level"] = data[:, 2]
+        observations["amplitude"] = data[:, 3]
+        observations["fwhm"] = data[:, 4] / 100.0
+        observations["background"] = data[:, 5]
+        observations["snr"] = data[:, 6] / 100.0
+        observations["saturated_count"] = data[:, 7]
+        observations["star_count"] = data[:, 8]
+        observations["ra_cat"] = cat_ra
+        observations["dec_cat"] = cat_dec
+        observations["xi"] = data[:, 9]
+        observations["eta"] = data[:, 10]
+        ra_obs, dec_obs = decodeOffsetGnomonic(
+            cat_ra,
+            cat_dec,
+            observations["xi"],
+            observations["eta"],
+        )
+        observations["ra_obs"] = ra_obs
+        observations["dec_obs"] = dec_obs
+        return observations
+
+    def _star_files(self, star_name, stations_list=None):
+        """Find archive files for a star, optionally limited to stations.
+
+        Arguments:
+            star_name: [str] Catalogue name that identifies the star directory.
+
+        Keyword arguments:
+            stations_list: [iterable or None] Station identifiers to search.
+                If omitted, all station directories are searched.
+
+        Return:
+            [list] Sorted paths to matching ``.npy`` files. An absent star
+            directory produces an empty list.
+        """
+        star_dir = self.archive_path / star_name
+        if not star_dir.exists():
+            return []
+
+        if stations_list is None:
+            return sorted(star_dir.rglob("*.npy"))
+
+        files = []
+        for station_id in stations_list:
+            station_dir = star_dir / station_id
+            if station_dir.exists():
+                files.extend(station_dir.rglob("*.npy"))
+        return sorted(files)
+
+    def _get_observations(self, star_name, stations_list=None):
+        """Load and date-filter all available observations for a star.
+
+        Arguments:
+            star_name: [str] Catalogue name that identifies the star directory.
+
+        Keyword arguments:
+            stations_list: [iterable or None] Optional station identifiers
+                restricting which archive directories are read.
+
+        Return:
+            [np.ndarray] Concatenated structured observations. If none are
+            available, an empty array with ``OBSERVATION_DTYPE`` is returned.
+        """
+        arrays = []
+        stations = set()
+
+        for filename in self._star_files(star_name, stations_list):
+            array = self.loadObservationFile(filename)
+            array = array[self._date_mask(array)]
+            if len(array):
+                arrays.append(array)
+                stations.add(filename.parent.name)
+
+        if not arrays:
+            return np.empty(0, dtype=self.OBSERVATION_DTYPE)
+
+        return np.concatenate(arrays)
+
+    def _build_frame_dict(self):
+        """Build or return the cached observations grouped by frame and station.
+
+        Frames are grouped by Julian date, then station, with each star's
+        photometry and astrometry stored in the innermost mapping. Reference
+        data is restricted to stations that observed the target.
+
+        Arguments:
+            None
+
+        Return:
+            [dict] Mapping of Julian date to station to star data.
+        """
+        if self._frame_dict is not None:
+            return self._frame_dict
+
+        star_names = [self.target_name] + self.reference_names
+        target_stations = None
+        frame_dict = {}
+
+        for star_name in star_names:
+            if target_stations is None:
+                observations = self._get_observations(star_name)
+                target_stations = set(
+                    str(station) for station in np.unique(observations["station"])
+                ) if len(observations) else set()
+            else:
+                observations = self._get_observations(star_name, target_stations)
+
+            for obs in observations:
+                jd = float(obs["jd"])
+                station = str(obs["station"])
+                frame_dict.setdefault(jd, {}).setdefault(station, {})[star_name] = {
+                    "cat_mag": float(obs["cat_mag"]),
+                    "obs_mag": float(obs["obs_mag"]),
+                    "residual": float(obs["obs_mag"] - obs["cat_mag"]),
+                    "snr": float(obs["snr"]),
+                    "fwhm": float(obs["fwhm"]),
+                    "pixel_scale": float(obs["pixel_scale"]),
+                    "level": int(obs["level"]),
+                    "amplitude": int(obs["amplitude"]),
+                    "background": int(obs["background"]),
+                    "saturated_count": int(obs["saturated_count"]),
+                    "star_count": int(obs["star_count"]),
+                    "xi": float(obs["xi"]),
+                    "eta": float(obs["eta"]),
+                    "ra_cat": float(obs["ra_cat"]),
+                    "dec_cat": float(obs["dec_cat"]),
+                    "ra_obs": float(obs["ra_obs"]),
+                    "dec_obs": float(obs["dec_obs"]),
+                }
+
+        self._frame_dict = frame_dict
+        return frame_dict
+
+    def selectReferenceStars(
+        self,
+        max_mag_difference=1.0,
+        min_observations=0,
+        radius_deg=10.0,
+        n_brightest=100,
+        n_references=None,
+    ):
+        """Select archived comparison stars around the target.
+
+        If ``n_references`` is smaller than the available candidate set, the
+        selected catalogue magnitudes are spread as evenly as possible across
+        the candidate magnitude range.
+
+        Keyword arguments:
+            max_mag_difference: [float] Maximum absolute catalogue magnitude
+                difference from the target.
+            min_observations: [int] Minimum archived observation count for a
+                candidate to be retained.
+            radius_deg: [float] Catalogue search radius in degrees.
+            n_brightest: [int] Maximum number of brightest catalogue candidates
+                to inspect.
+            n_references: [int or None] Maximum number of references to select.
+                ``None`` retains all eligible candidates.
+
+        Return:
+            [list] Selected reference-star catalogue names.
+
+        Raises:
+            TypeError: If candidate-count arguments are not integers.
+            ValueError: If a radius or count is not positive.
+        """
+        if not np.isfinite(radius_deg) or radius_deg <= 0:
+            raise ValueError("radius_deg must be greater than zero")
+        if isinstance(n_brightest, (bool, np.bool_)) or not isinstance(
+            n_brightest, (int, np.integer)
+        ):
+            raise TypeError("n_brightest must be an integer")
+        if n_brightest <= 0:
+            raise ValueError("n_brightest must be greater than zero")
+        if n_references is not None:
+            if isinstance(n_references, (bool, np.bool_)) or not isinstance(
+                n_references, (int, np.integer)
+            ):
+                raise TypeError("n_references must be an integer or None")
+            if n_references <= 0:
+                raise ValueError("n_references must be greater than zero")
+
+        result = self.catalog.queryRaDec(
+            self.target_ra,
+            self.target_dec,
+            radius_deg=radius_deg,
+            n_brightest=n_brightest,
+        )[0]
+
+        candidates = []
+        for name, _, _, mag, _, _, _, _ in result:
+            if name == self.target_name:
+                continue
+            if abs(float(mag) - self.target_mag) > float(max_mag_difference):
+                continue
+
+            observations = self._get_observations(name)
+            if len(observations) >= int(min_observations):
+                candidates.append((name, float(mag)))
+
+        if n_references is not None and len(candidates) > n_references:
+            candidates = self._evenlySpacedReferences(candidates, n_references)
+
+        self.reference_names = [name for name, _ in candidates]
+        self._frame_dict = None
+        return self.reference_names
+
+    @staticmethod
+    def _evenlySpacedReferences(candidates, count):
+        """Choose candidates nearest evenly spaced magnitudes, preserving order.
+
+        Arguments:
+            candidates: [list] Pairs of catalogue name and magnitude.
+            count: [int] Number of references to select.
+
+        Return:
+            [list] Selected name/magnitude pairs ordered by magnitude.
+        """
+        if count >= len(candidates):
+            return list(candidates)
+
+        candidates = sorted(candidates, key=lambda candidate: candidate[1])
+        magnitudes = np.asarray([mag for _, mag in candidates], dtype=float)
+        if count == 1:
+            targets = np.asarray([(magnitudes[0] + magnitudes[-1]) / 2.0])
+        else:
+            targets = np.linspace(magnitudes[0], magnitudes[-1], count)
+
+        candidate_count = len(candidates)
+        costs = np.full((count, candidate_count), np.inf)
+        previous = np.full((count, candidate_count), -1, dtype=int)
+        costs[0] = (magnitudes - targets[0]) ** 2
+
+        for target_index in range(1, count):
+            previous_best_cost = np.inf
+            previous_best_index = -1
+            last_candidate = candidate_count - (count - target_index)
+            for candidate_index in range(target_index, last_candidate + 1):
+                prior_index = candidate_index - 1
+                if costs[target_index - 1, prior_index] < previous_best_cost:
+                    previous_best_cost = costs[target_index - 1, prior_index]
+                    previous_best_index = prior_index
+
+                costs[target_index, candidate_index] = (
+                    previous_best_cost
+                    + (magnitudes[candidate_index] - targets[target_index]) ** 2
+                )
+                previous[target_index, candidate_index] = previous_best_index
+
+        chosen = [int(np.argmin(costs[-1]))]
+        for target_index in range(count - 1, 0, -1):
+            chosen.append(int(previous[target_index, chosen[-1]]))
+        chosen.reverse()
+        return [candidates[index] for index in chosen]
+
+    def applyReferenceStars(self, reference_names):
+        """Set the catalogue names of comparison stars used by this query.
+
+        Arguments:
+            reference_names: [iterable] Catalogue names to use as references.
+
+        Return:
+            [list] The applied reference names.
+
+        Raises:
+            TypeError: If any reference name is not a string.
+        """
+        names = list(reference_names)
+        if any(not isinstance(name, str) for name in names):
+            raise TypeError("Reference star names must be strings")
+        self.reference_names = names
+        self._frame_dict = None
+        return names
+
+    def rawLightCurve(self):
+        """Return the target's date-filtered observations ordered by time.
+
+        Arguments:
+            None
+
+        Return:
+            [np.ndarray] Structured observations for the target in ascending
+            Julian-date order.
+        """
+        observations = self._get_observations(self.target_name)
+        if not len(observations):
+            return np.empty(0, dtype=observations.dtype)
+        order = np.argsort(observations["jd"])
+        return observations[order]
+
+    def referenceLightCurves(self):
+        """Return date-filtered observations for each selected reference star.
+
+        Arguments:
+            None
+
+        Return:
+            [dict] Mapping of reference-star names to structured observation
+            arrays ordered by Julian date. References without observations are
+            omitted.
+        """
+        reference_curves = {}
+        for star_name in self.reference_names:
+            observations = self._get_observations(star_name)
+            if len(observations):
+                order = np.argsort(observations["jd"])
+                reference_curves[star_name] = observations[order]
+        return reference_curves
+
+    def usedReferenceLightCurves(self):
+        """Return selected references only at frames used with the target.
+
+        A reference observation is included only when the target and that
+        reference were observed by the same station in the same frame.
+
+        Arguments:
+            None
+
+        Return:
+            [dict] Mapping of used reference-star names to ordered structured
+            observation arrays. References with no coincident frames are
+            omitted.
+        """
+        used_frames = {name: set() for name in self.reference_names}
+        for jd, stations in self._build_frame_dict().items():
+            for station, frame in stations.items():
+                if self.target_name not in frame:
+                    continue
+                for name in self.reference_names:
+                    if name in frame:
+                        used_frames[name].add((jd, station))
+
+        reference_curves = {}
+        for name, frames in used_frames.items():
+            if not frames:
+                continue
+            observations = self._get_observations(name)
+            mask = np.fromiter(
+                (
+                    (float(obs["jd"]), str(obs["station"])) in frames
+                    for obs in observations
+                ),
+                dtype=bool,
+                count=len(observations),
+            )
+            observations = observations[mask]
+            if len(observations):
+                order = np.argsort(observations["jd"])
+                reference_curves[name] = observations[order]
+        return reference_curves
+
+    def metadata(self):
+        """Summarize target observations and query parameters.
+
+        Arguments:
+            None
+
+        Return:
+            [dict] Metadata containing target and reference details, the query
+            coordinates and date limits, and the earliest/latest observation
+            Julian dates.
+
+        Raises:
+            RuntimeError: If there are no target observations in the query.
+        """
+        frame_dict = self._build_frame_dict()
+        metadata = self.getQueryMetadata(frame_dict, self.target_name)
+
+        earliest_jd = None
+        latest_jd = None
+        jds = []
+        for observations in (self._get_observations(self.target_name),):
+            if len(observations):
+                jds.extend(observations["jd"].tolist())
+
+        if jds:
+            earliest_jd = float(np.min(jds))
+            latest_jd = float(np.max(jds))
+
+        metadata.update({
+            "query": {
+                "ra": self.ra,
+                "dec": self.dec,
+                "earliest_jd": self.earliest_jd,
+                "latest_jd": self.latest_jd,
+            },
+            "earliest_jd": earliest_jd,
+            "latest_jd": latest_jd,
+        })
+        return metadata
+
+    def differentialLightCurve(self, method="ensemble_mean"):
+        """Calculate target photometry relative to the selected references.
+
+        Keyword arguments:
+            method: [str] Differential strategy: ``ensemble_mean``,
+                ``ensemble_median``, or ``single_reference``.
+
+        Return:
+            [tuple] For ``single_reference``, arrays of Julian dates and
+            differential magnitudes. Ensemble strategies additionally return
+            reference mean, reference scatter, and reference count arrays.
+            Empty arrays are returned when there are no matching frames.
+
+        Raises:
+            ValueError: If the method is unknown or ``single_reference`` does
+                not have exactly one applied reference.
+        """
+        if method not in self._DIFFERENTIAL_METHODS:
+            raise ValueError(
+                "Unknown differential method {!r}; expected one of {}".format(
+                    method,
+                    ", ".join(self._DIFFERENTIAL_METHODS)
+                )
+            )
+
+        if method == "single_reference":
+            if len(self.reference_names) != 1:
+                raise ValueError(
+                    "single_reference requires exactly one applied reference star"
+                )
+
+            reference_name = self.reference_names[0]
+            jd_list = []
+            differential_list = []
+            for jd, stations in self._build_frame_dict().items():
+                for frame in stations.values():
+                    if self.target_name not in frame or reference_name not in frame:
+                        continue
+                    target = frame[self.target_name]
+                    reference = frame[reference_name]
+                    jd_list.append(float(jd))
+                    differential_list.append(
+                        target["residual"] - reference["residual"]
+                    )
+
+        elif method == "ensemble_median":
+            jd_list = []
+            differential_list = []
+            reference_mean_list = []
+            reference_std_list = []
+            reference_count_list = []
+            for jd, stations in self._build_frame_dict().items():
+                for frame in stations.values():
+                    if self.target_name not in frame:
+                        continue
+                    residuals = [
+                        data["residual"]
+                        for name, data in frame.items()
+                        if name in self.reference_names
+                    ]
+                    if not residuals:
+                        continue
+                    residuals = np.asarray(residuals)
+                    jd_list.append(float(jd))
+                    differential_list.append(
+                        frame[self.target_name]["residual"]
+                        - np.median(residuals)
+                    )
+                    reference_mean_list.append(float(np.mean(residuals)))
+                    reference_std_list.append(float(np.std(residuals)))
+                    reference_count_list.append(len(residuals))
+
+            if jd_list:
+                order = np.argsort(jd_list)
+                return (
+                    np.asarray(jd_list)[order],
+                    np.asarray(differential_list)[order],
+                    np.asarray(reference_mean_list)[order],
+                    np.asarray(reference_std_list)[order],
+                    np.asarray(reference_count_list)[order],
+                )
+            return (
+                np.array([]),
+                np.array([]),
+                np.array([]),
+                np.array([]),
+                np.array([], dtype=int),
+            )
+
+        else:
+            return self.differentialEnsemble(
+                self._build_frame_dict(),
+                self.target_name,
+                min_references=1 if self.reference_names else 3,
+            )
+
+        if jd_list:
+            order = np.argsort(jd_list)
+            jd_array = np.asarray(jd_list)[order]
+            differential_array = np.asarray(differential_list)[order]
+            return jd_array, differential_array
+        return np.array([]), np.array([])
+
+    def phaseFold(self, period_days, epoch=None):
+        """Phase-fold the target's raw light curve.
+
+        Arguments:
+            period_days: [float] Folding period in days.
+
+        Keyword arguments:
+            epoch: [float or None] Reference Julian date for phase zero. If
+                omitted, the earliest observation is used.
+
+        Return:
+            [tuple] Phase values repeated across three cycles, matching
+            magnitudes, and the epoch used.
+
+        Raises:
+            RuntimeError: If the light curve is empty.
+            ValueError: If the period is not positive.
+        """
+        return self._phase_fold_query(period_days, epoch)
+
+    def _phase_fold_query(self, period_days, epoch=None, method=None):
+        """Phase-fold raw or differential photometry using the selected method.
+
+        Arguments:
+            period_days: [float] Folding period in days.
+
+        Keyword arguments:
+            epoch: [float or None] Reference Julian date for phase zero.
+            method: [str or None] Differential method; ``None`` selects the raw
+                target light curve.
+
+        Return:
+            [tuple] Phase values repeated across three cycles, magnitudes, and
+            the epoch used.
+
+        Raises:
+            RuntimeError: If no observations are available.
+            ValueError: If the period is not positive.
+        """
+        if method is None:
+            observations = self.rawLightCurve()
+            jd = observations["jd"]
+            magnitude = observations["obs_mag"]
+        else:
+            differential = self.differentialLightCurve(method=method)
+            jd, magnitude = differential[:2]
+        if not len(jd):
+            raise RuntimeError("No observations available to phase fold")
+        return self._phase_fold_data(jd, magnitude, period_days, epoch)
+
+    def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None):
+        """Phase-fold the differential light curve.
+
+        Arguments:
+            period_days: [float] Folding period in days.
+
+        Keyword arguments:
+            method: [str] Differential strategy passed to
+                ``differentialLightCurve``.
+            epoch: [float or None] Reference Julian date for phase zero. If
+                omitted, the earliest differential observation is used.
+
+        Return:
+            [tuple] Phase values repeated across three cycles, differential
+            magnitudes, and the epoch used.
+
+        Raises:
+            RuntimeError: If no differential observations are available.
+            ValueError: If the period is not positive or the method is invalid.
+        """
+        return self._phase_fold_query(period_days, epoch, method=method)
+
+    @staticmethod
+    def _phase_fold_data(jd, mag, period_days, epoch=None):
+        """Compute wrapped phases and repeat data over three adjacent cycles.
+
+        Arguments:
+            jd: [array-like] Observation Julian dates.
+            mag: [array-like] Magnitudes corresponding to ``jd``.
+            period_days: [float] Folding period in days.
+
+        Keyword arguments:
+            epoch: [float or None] Reference Julian date. Defaults to the
+                earliest input date.
+
+        Return:
+            [tuple] Three-cycle phase array, tiled magnitude array, and epoch.
+
+        Raises:
+            ValueError: If there are no observations or the period is not
+                positive.
+        """
+        jd = np.asarray(jd)
+        mag = np.asarray(mag)
+        if not len(jd):
+            raise ValueError("Cannot phase fold an empty light curve")
+        if period_days <= 0:
+            raise ValueError("period_days must be greater than zero")
+        if epoch is None:
+            epoch = np.min(jd)
+
+        phase = ((jd - epoch) / period_days) % 1.0
+        phase[phase > 0.5] -= 1.0
+        return (
+            np.concatenate((phase - 1.0, phase, phase + 1.0)),
+            np.tile(mag, 3),
+            epoch,
+        )
+
+    @staticmethod
+    def differentialEnsemble(frame_dict, target_name, min_references=3):
+        """Calculate a mean-reference differential curve from frame data.
+
+        Arguments:
+            frame_dict: [dict] Frame/station/star mapping returned by
+                ``_build_frame_dict``.
+            target_name: [str] Catalogue name of the target star.
+
+        Keyword arguments:
+            min_references: [int] Minimum number of comparison-star residuals
+                required to include a frame.
+
+        Return:
+            [tuple] Sorted arrays of Julian dates, target differential
+            magnitudes, mean reference residuals, reference standard deviations,
+            and the number of references per frame.
+        """
+        jd_list = []
+        differential_list = []
+        reference_mean_list = []
+        reference_std_list = []
+        reference_count_list = []
+
+        for jd, stations in frame_dict.items():
+            for frame in stations.values():
+                if target_name not in frame:
+                    continue
+                reference_residuals = [
+                    star_data["residual"]
+                    for star_name, star_data in frame.items()
+                    if star_name != target_name
+                ]
+                if len(reference_residuals) < min_references:
+                    continue
+
+                reference_residuals = np.asarray(reference_residuals)
+                reference_mean = np.mean(reference_residuals)
+                jd_list.append(float(jd))
+                differential_list.append(
+                    frame[target_name]["residual"] - reference_mean
+                )
+                reference_mean_list.append(reference_mean)
+                reference_std_list.append(np.std(reference_residuals))
+                reference_count_list.append(len(reference_residuals))
+
+        order = np.argsort(jd_list)
+        return (
+            np.asarray(jd_list)[order],
+            np.asarray(differential_list)[order],
+            np.asarray(reference_mean_list)[order],
+            np.asarray(reference_std_list)[order],
+            np.asarray(reference_count_list)[order],
+        )
+
+    @staticmethod
+    def getQueryMetadata(frame_dict, target_name):
+        """Summarize target and reference data present in grouped frames.
+
+        Arguments:
+            frame_dict: [dict] Frame/station/star mapping returned by
+                ``_build_frame_dict``.
+            target_name: [str] Catalogue name of the target star.
+
+        Return:
+            [dict] Target catalogue coordinates and magnitude, observation
+            count, and sorted names/count of stars observed alongside it.
+
+        Raises:
+            RuntimeError: If the target does not occur in any frame.
+        """
+        cat_mag = None
+        ra_cat = None
+        dec_cat = None
+        observation_count = 0
+        reference_stars = set()
+
+        for stations in frame_dict.values():
+            for frame in stations.values():
+                if target_name not in frame:
+                    continue
+                observation_count += 1
+                target = frame[target_name]
+                if cat_mag is None:
+                    cat_mag = target["cat_mag"]
+                    ra_cat = target["ra_cat"]
+                    dec_cat = target["dec_cat"]
+                reference_stars.update(
+                    star_name for star_name in frame if star_name != target_name
+                )
+
+        if cat_mag is None:
+            raise RuntimeError(f"Could not find {target_name}")
+
+        return {
+            "target_name": target_name,
+            "target_ra": ra_cat,
+            "target_dec": dec_cat,
+            "target_mag": cat_mag,
+            "observation_count": observation_count,
+            "reference_count": len(reference_stars),
+            "reference_stars": sorted(reference_stars),
+        }
