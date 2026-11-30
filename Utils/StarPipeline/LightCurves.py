@@ -692,6 +692,7 @@ def process(sys_con, path_to_job, cat, cache_path):
                     if not observations:
                         continue
 
+                    # Get the catalog ra, dec mag, these are the same in every value
                     value = next(iter(observations.values()))
                     cat_ra, cat_dec = value['ra_cat'], value['dec_cat']
                     cat_mag = value['cat']
@@ -708,6 +709,10 @@ def process(sys_con, path_to_job, cat, cache_path):
 
                         if not np.isfinite(data['obs']):
                             continue
+
+
+
+
 
                         observation_data[observation_dir].append([offset,
                                                             int(round(100 * (data['obs'] - data['cat']))),
@@ -730,9 +735,19 @@ def process(sys_con, path_to_job, cat, cache_path):
                         dirname.mkdir(parents=True, exist_ok=True)
 
                         filename = dirname / f"{session}_{int(cat_mag * 1e6)}_{int(cat_ra * 1e6)}_{int(cat_dec* 1e6)}_{int(round(pp.F_scale * 1000))}.npy"
-                        array_to_save = np.array(records, dtype=np.int16)
-                        np.save(filename, array_to_save)
 
+                        success_save = False
+                        while not success_save:
+
+                            try:
+                                array_to_save = np.array(records, dtype=np.int16)
+                                np.save(filename, array_to_save)
+                            except Exception as e:
+                                success_save = False
+                                log.info(f"Error saving {filename}: {e} \n - the observations from this session for this star cannot be saved")
+                                for record in records:
+                                    log.info(
+                                        f"Star {star_name} - Session {session} - Offset {record[0]} - Obs-Cat {record[1]} - Level {record[2]} - Amplitude {record[3]} - FWHM {record[4]} - Background {record[5]} - SNR {record[6]} - Saturated Count {record[7]} - Star Count {record[8]} - Xi {record[9]} - Eta {record[10]}")
 
 if __name__ == "__main__":
 
