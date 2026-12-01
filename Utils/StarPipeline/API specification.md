@@ -53,6 +53,74 @@ be changed with `setDateRange(earliest_jd=..., latest_jd=...)`; an omitted
 bound is retained, not cleared. The method invalidates cached frame data and
 returns the query object.
 
+## SSH-backed queries
+
+`QueryServer` and `QueryClient` provide the query API over an SSH transport
+using Paramiko. The server resolves targets and reads its local archive;
+returned NumPy arrays retain their dtype. Client authentication is restricted
+to public keys listed in the server's `authorized_keys` file. The service
+accepts only query-protocol messages: it does not provide a shell, command
+execution, PTY, or SFTP access. The server machine must have this repository or
+the package installed, its dependencies, and access to the archive.
+
+Generate a client key on the client machine, then install its `.pub` contents
+in a dedicated authorized-keys file on the server. The service accepts plain
+OpenSSH public-key lines; it skips authorized-key option-prefixed entries:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/starpipeline_query
+```
+
+Generate a server host key once and protect the private-key file with
+filesystem permissions:
+
+```bash
+ssh-keygen -t ed25519 -f /etc/starpipeline/ssh_host_ed25519_key -N ''
+```
+
+Start the service on the server. It can listen on any available TCP port; open
+that port only to intended clients using the host firewall or network policy.
+The host private key is the server identity, while `authorized_keys` contains
+the allowed client public keys:
+
+```bash
+~/vRMS/bin/python -m Utils.StarPipeline.QueryServer \
+    --host 0.0.0.0 \
+    --port 2222 \
+    --host-key /etc/starpipeline/ssh_host_ed25519_key \
+    --authorized-keys /etc/starpipeline/query_clients.authorized_keys \
+    --config /home/observer/RMS/.config \
+    --archive-path /archive/lightcurves/data/stars/star
+```
+
+Configure the server's host key in the client's trusted `known_hosts` file
+using a fingerprint verified through a trusted channel. The client rejects
+unknown host keys by default. It requires the private key explicitly and does
+not fall back to passwords or the SSH agent:
+
+```python
+from Utils.StarPipeline.QueryClient import QueryClient
+
+with QueryClient(
+    ra=119.56549,
+    dec=-49.2409,
+    earliest_jd=2460300.0,
+    latest_jd=2460400.0,
+    host="star-pipeline.example.org",
+    port=2222,
+    username="query-client",
+    key_filename="~/.ssh/starpipeline_query",
+    known_hosts="~/.ssh/known_hosts",
+) as query:
+    observations = query.rawLightCurve()
+    metadata = query.metadata()
+```
+
+The server controls its own config and archive paths; clients cannot choose
+arbitrary server-side paths. Query methods are synchronous, and array results
+are compressed in transit. Call `close()` or use a context manager to close
+the connection. Static observation-file and metadata helpers run locally.
+
 ## Observations
 
 ### Raw light curve
