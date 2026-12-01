@@ -118,7 +118,7 @@ _HTML = """<!doctype html>
     <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
     <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
-    <label><input id="plot-all-raw-data" type="checkbox"> Plot all raw observations in the top panel</label>
+    <label><input id="plot-all-raw-data" type="checkbox"> Plot used observations in the top panel</label>
     <label><input id="use-all-observations" type="checkbox"> Use all observations</label>
     <button id="run-query" type="button">Run query</button>
   </section>
