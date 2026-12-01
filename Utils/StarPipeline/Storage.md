@@ -110,6 +110,31 @@ match the array dtype. Raw files are written to a temporary file in the
 station directory and atomically renamed into place, so readers and the
 compactor do not encounter a partially written `.npy` file.
 
+## Unfolded, ensemble-calibrated light curves
+
+`Utils.StarPipeline.UnfoldedLightCurves` creates one `unfolded.npy` file per
+star, grouped under an output root separate from the observation archive. It
+groups source files by station and session. In each frame, every star is
+calibrated against the mean `(observed magnitude - catalogue magnitude)` of
+the other stars in that frame. Frames without another usable star are skipped.
+The calibrated magnitude is the target's observed magnitude minus that
+reference mean.
+
+Each output is a one-dimensional structured NumPy array with two signed
+integer fields:
+
+| Field | Encoding |
+|---|---|
+| `jd` | Julian date multiplied by 86,400 and rounded to the nearest second |
+| `magnitude` | Calibrated magnitude multiplied by 10,000 and rounded to the nearest `0.0001` mag |
+
+Divide the fields by their respective scales to recover Julian date and
+magnitude. Repeated runs append newly encountered points while suppressing
+identical encoded `(jd, magnitude)` rows. Files are written atomically, and a
+per-star lock prevents concurrent runs from losing appended data. The command
+accepts `--archive-root` and `--output-dir`; by default the output directory is
+a sibling named `unfolded`.
+
 ## Incremental compacted archive
 
 Raw per-session files remain authoritative and are never removed by
