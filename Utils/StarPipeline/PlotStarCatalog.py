@@ -168,7 +168,6 @@ def plotStarCatalog(
     """Save circular hemisphere maps of the brightest stars and constellation lines."""
     import matplotlib.pyplot as plt
     from matplotlib.colors import Normalize
-    from matplotlib.lines import Line2D
 
     if star_count != "all" and (
         isinstance(star_count, bool) or not isinstance(star_count, int) or star_count < 1
@@ -208,7 +207,6 @@ def plotStarCatalog(
         sizes = np.interp(magnitudes, [magnitude_min, magnitude_max], [34.0, 2.0])
 
     fig.patch.set_facecolor(background)
-    scatter_handles = []
     for axis, hemisphere_mask, north, sign, title in (
         (axes[0], decs >= 0, True, "", "Northern hemisphere"),
         (axes[1], decs < 0, False, "-", "Southern hemisphere"),
@@ -226,7 +224,7 @@ def plotStarCatalog(
                 )
         theta, radius = _hemisphere_coordinates(ras[hemisphere_mask], decs[hemisphere_mask])
         hemisphere_sizes = sizes[hemisphere_mask]
-        scatter = axis.scatter(
+        axis.scatter(
             theta,
             radius,
             s=hemisphere_sizes,
@@ -238,7 +236,6 @@ def plotStarCatalog(
             rasterized=True,
             zorder=2,
         )
-        scatter_handles.append(scatter)
         axis.set_facecolor(background)
         axis.set_theta_zero_location("N")
         axis.set_theta_direction(-1)
@@ -262,48 +259,6 @@ def plotStarCatalog(
             pad=28,
             color=foreground,
         )
-
-    legend_magnitudes = np.linspace(
-        magnitude_min,
-        magnitude_max,
-        min(5, max(2, len(np.unique(magnitudes)))),
-    )
-    legend_handles = []
-    for magnitude in np.unique(np.round(legend_magnitudes, 1)):
-        size = 8.0 if magnitude_max == magnitude_min else float(
-            np.interp(magnitude, [magnitude_min, magnitude_max], [34.0, 2.0])
-        )
-        legend_handles.append(
-            Line2D(
-                [],
-                [],
-                marker="o",
-                linestyle="",
-                color="#bdbdbd" if dark_mode else "#173f5f",
-                markersize=np.sqrt(size),
-                label=f"{magnitude:g}",
-            )
-        )
-    fig.legend(
-        handles=legend_handles,
-        title="Catalogue magnitude",
-        loc="lower center",
-        ncol=len(legend_handles),
-        frameon=False,
-        labelcolor=foreground,
-    )
-    fig.legends[0].get_title().set_color(foreground)
-    if dark_mode:
-        colorbar = fig.colorbar(
-            scatter_handles[0],
-            ax=axes,
-            orientation="horizontal",
-            pad=0.13,
-            fraction=0.05,
-        )
-        colorbar.set_label("Catalogue magnitude (viridis)", color=foreground)
-        colorbar.ax.tick_params(colors=foreground)
-        colorbar.outline.set_edgecolor(foreground)
 
     output_path = Path(output_path).expanduser()
     output_path.parent.mkdir(parents=True, exist_ok=True)
