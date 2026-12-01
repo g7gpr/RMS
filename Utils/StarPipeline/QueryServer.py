@@ -9,10 +9,12 @@ import argparse
 import base64
 import json
 import logging
+import os
 import socketserver
 import struct
 import threading
 import zlib
+from pathlib import Path
 
 import paramiko
 
@@ -272,12 +274,32 @@ class QueryServer:
             raise ValueError("max_connections must be a positive integer")
         if auth_timeout <= 0 or idle_timeout <= 0:
             raise ValueError("auth_timeout and idle_timeout must be positive")
+        self.query_factory = query_factory
         self.config_path = config_path
         self.archive_path = archive_path
+        self.config = None
+        if self.query_factory is None:
+            import RMS.ConfigReader as cr
+
+            resolved_config_path = Path(config_path or ".config").expanduser().resolve()
+            if not resolved_config_path.is_file():
+                raise FileNotFoundError(
+                    f"Query server config file does not exist: {resolved_config_path}"
+                )
+            if not os.access(str(resolved_config_path), os.R_OK):
+                raise PermissionError(
+                    f"Query server config file is not readable: {resolved_config_path}"
+                )
+            try:
+                self.config = cr.parse(str(resolved_config_path))
+            except Exception as error:
+                raise RuntimeError(
+                    f"Unable to load query server config {resolved_config_path}: {error}"
+                ) from error
+            self.config_path = str(resolved_config_path)
         self.auth_timeout = auth_timeout
         self.idle_timeout = idle_timeout
         self.max_connections = max_connections
-        self.query_factory = query_factory
         self._server = _QueryTCPServer((host, port), _QueryRequestHandler, self)
         self.host, self.port = self._server.server_address[:2]
 
@@ -292,16 +314,14 @@ class QueryServer:
                 target_name=request.get("target_name"),
             )
 
-        import RMS.ConfigReader as cr
         from Utils.StarPipeline.Query import Query
 
-        config = cr.parse(self.config_path) if self.config_path else None
         return Query(
             request["ra"],
             request["dec"],
             earliest_jd=request.get("earliest_jd"),
             latest_jd=request.get("latest_jd"),
-            config=config,
+            config=self.config,
             archive_path=self.archive_path,
             target_name=request.get("target_name"),
         )
