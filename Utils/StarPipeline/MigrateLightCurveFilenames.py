@@ -1,4 +1,4 @@
-"""Add schema-version prefixes to archived light-curve filenames.
+"""Add schema versions after the station ID in archived light-curve filenames.
 
 Run without ``--apply`` to inspect the proposed migration first. Legacy files
 are assumed to use schema ``000``; ``--detect-dtype`` loads each file to choose
@@ -37,20 +37,30 @@ def _schema_for_file(path):
 
 
 def _target_path(path, schema=None):
-    """Build the schema-prefixed destination for a legacy or versioned name."""
+    """Build a station-first, schema-second destination for a legacy or versioned name."""
     parts = path.stem.split("_")
     if len(parts) == 9:
-        if parts[0] not in {"000", "001"}:
-            raise ValueError(f"unsupported schema prefix {parts[0]!r}")
-        existing_schema = parts.pop(0)
+        if parts[1] in {"000", "001"}:
+            station = parts[0]
+            existing_schema = parts[1]
+            metadata = parts[2:]
+        elif parts[0] in {"000", "001"}:
+            existing_schema = parts[0]
+            station = parts[1]
+            metadata = parts[2:]
+        else:
+            raise ValueError(f"unsupported schema version in filename")
         if schema is None:
             schema = existing_schema
     elif len(parts) != 8:
         raise ValueError(f"unexpected filename format ({len(parts)} fields)")
-    elif schema is None:
-        schema = "000"
+    else:
+        station = parts[0]
+        metadata = parts[1:]
+        if schema is None:
+            schema = "000"
 
-    return path.with_name(f"{schema}_{'_'.join(parts)}{path.suffix}")
+    return path.with_name(f"{station}_{schema}_{'_'.join(metadata)}{path.suffix}")
 
 
 def plan_migration(root, detect_dtype=False):

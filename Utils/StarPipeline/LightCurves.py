@@ -746,11 +746,13 @@ def process(sys_con, path_to_job, cat, cache_path):
                         dirname = Path(cache_path) / star_name / obs_con.stationID
                         dirname.mkdir(parents=True, exist_ok=True)
 
+                        session_station, session_metadata = session.split("_", 1)
                         filename_suffix = (
-                            f"{session}_{int(cat_mag * 1e6)}_{int(cat_ra * 1e6)}_"
+                            f"{session_station}_{{schema_version}}_{session_metadata}_"
+                            f"{int(cat_mag * 1e6)}_{int(cat_ra * 1e6)}_"
                             f"{int(cat_dec * 1e6)}_{int(round(pp.F_scale * 1000))}.npy"
                         )
-                        filename = dirname / f"000_{filename_suffix}"
+                        filename = dirname / filename_suffix.format(schema_version="000")
                         success_save = False
                         while not success_save:
 
@@ -764,7 +766,7 @@ def process(sys_con, path_to_job, cat, cache_path):
                                     array_to_save = record_values.astype(np.int16)
                                     schema_version = "000"
 
-                                filename = dirname / f"{schema_version}_{filename_suffix}"
+                                filename = dirname / filename_suffix.format(schema_version=schema_version)
                                 np.save(filename, array_to_save)
                                 success_save = True
                             except Exception as e:

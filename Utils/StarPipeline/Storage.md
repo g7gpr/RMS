@@ -24,13 +24,14 @@ The worker writes one file per star, station, and observation session:
 ```
 
 The current worker passes `/archive/lightcurves/data/stars/star` as
-`<archive_root>`. For example:
+`<archive_root>`. Each filename starts with the station ID followed by its
+three-digit schema version:
 
 ```text
 /archive/lightcurves/data/stars/star/
     V Puppis/
         NZ003A/
-            NZ003A_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
+            NZ003A_000_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
 ```
 
 The `star` directory is the root path component; star names are subdirectories
@@ -40,10 +41,10 @@ under specified station subdirectories.
 
 ## Filename metadata
 
-The filename stem has eight underscore-separated fields:
+The current filename stem has nine underscore-separated fields:
 
 ```text
-<station>_<YYYYMMDD>_<HHMMSS>_<microseconds>_
+<station>_<schema>_<YYYYMMDD>_<HHMMSS>_<microseconds>_
 <catalog_mag_x1e6>_<catalog_ra_x1e6>_<catalog_dec_x1e6>_
 <pixel_scale_x1000>
 ```
@@ -51,7 +52,7 @@ The filename stem has eight underscore-separated fields:
 The `.npy` suffix follows the final field. For example:
 
 ```text
-NZ003A_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
+NZ003A_000_20261102_143210_123456_4530000_119565490_-49240900_1234.npy
 ```
 
 decodes as:
@@ -59,6 +60,7 @@ decodes as:
 | Component | Decoded value |
 |---|---|
 | Station | `NZ003A` |
+| Schema | `000` (`int16`) or `001` (`int32`) |
 | Session start | `2026-11-02 14:32:10.123456` |
 | Catalogue magnitude | `4.53` |
 | Catalogue RA | `119.56549` degrees |
@@ -70,9 +72,15 @@ builds the filename. Pixel scale is rounded to integer thousandths. The query
 reader uses the timestamp and these encoded values to reconstruct fields not
 repeated in each record.
 
+The reader also accepts legacy eight-field filenames as schema `000`, and the
+temporary schema-first names (`000_<station>_...` or `001_<station>_...`) for
+compatibility. The one-time migration utility rewrites legacy and schema-first
+names to the current station-first format.
+
 ## NumPy array format
 
-Each file contains a two-dimensional array with 11 columns and dtype `int16`.
+Each file contains a two-dimensional array with 11 columns. Schema `000` uses
+dtype `int16`; schema `001` uses dtype `int32`.
 Each row is one observation. The writer builds rows in this order:
 
 | Column | Stored quantity | Encoding / reconstruction |
@@ -96,10 +104,9 @@ SNR have nominal steps of `0.01` in their respective units. Xi and Eta are
 converted to `int16` when the record array is built, so their sub-arcsecond
 fraction is not preserved.
 
-All columns are cast to signed 16-bit integers by the writer. Values outside
-the representable `int16` range cannot be represented faithfully; the current
-writer does not perform explicit range checks. The stored precision and range
-should be considered when changing measurement units or encoding.
+The writer stores records as `int16` when every value fits its signed range;
+otherwise it stores the whole file as `int32`. The schema in the filename must
+match the array dtype.
 
 ## Reconstructed query observations
 
@@ -157,8 +164,9 @@ format.
 
 ## Implementation constraints
 
-- The reader expects the current eight-field filename stem and 11-column
-  signed `int16` array. There is no format-version field.
+- The current filename has nine fields, with station ID first and schema
+  second, and the array has 11 columns. The reader also supports legacy
+  unversioned and temporary schema-first filenames.
 - Star and station directory names are part of the lookup path.
 - The station field in the query structured dtype is limited to six Unicode
   characters.

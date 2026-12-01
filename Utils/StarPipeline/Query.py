@@ -262,11 +262,16 @@ class Query:
         filename = Path(filename)
         filename_parts = filename.stem.split("_")
         if len(filename_parts) == 9:
-            schema_version, station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
-                filename_parts
-            )
-            if schema_version not in {"000", "001"}:
-                raise ValueError(f"Unsupported observation schema version {schema_version} in {filename}")
+            if filename_parts[1] in {"000", "001"}:
+                station, schema_version, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
+                    filename_parts
+                )
+            elif filename_parts[0] in {"000", "001"}:
+                schema_version, station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
+                    filename_parts
+                )
+            else:
+                raise ValueError(f"Unsupported observation schema version in {filename}")
         elif len(filename_parts) == 8:
             schema_version = "000"
             station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = filename_parts
