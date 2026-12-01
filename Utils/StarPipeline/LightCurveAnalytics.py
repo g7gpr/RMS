@@ -9,14 +9,16 @@ import numpy as np
 
 _DEFAULT_UNFOLDED_ROOT = Path("/archive/lightcurves/data/stars/unfolded")
 _MAD_TO_SIGMA = 1.4826
-_MIN_OBSERVATIONS = 10_000
+_MIN_TIME_BINS = 10_000
 
 
 def rankVariability(unfolded_root):
     """Return star variability summaries, ordered from most to least variable.
 
-    The score is 1.4826 times the median absolute deviation of the magnitudes,
-    a robust scatter estimate in magnitudes. Non-finite values are excluded.
+    Measurements with the same stored JD-second are averaged into one time
+    bin before calculating variability. The score is 1.4826 times the median
+    absolute deviation of these binned magnitudes. Non-finite values are
+    excluded, and the threshold applies to the number of distinct time bins.
     """
     unfolded_root = Path(unfolded_root).expanduser()
     if not unfolded_root.is_dir():
@@ -35,18 +37,55 @@ def rankVariability(unfolded_root):
             raise ValueError(f"Invalid unfolded light-curve file: {light_curve_path}")
 
         magnitudes = light_curve["magnitude"].astype(np.float64) / 10_000.0
-        magnitudes = magnitudes[np.isfinite(magnitudes)]
-        if len(magnitudes) < _MIN_OBSERVATIONS:
+        julian_seconds = light_curve["jd"]
+        finite = np.isfinite(magnitudes) & np.isfinite(julian_seconds)
+        magnitudes = magnitudes[finite]
+        julian_seconds = julian_seconds[finite]
+        if not len(magnitudes):
             continue
-        median = float(np.median(magnitudes))
-        scatter = float(
-            _MAD_TO_SIGMA * np.median(np.abs(magnitudes - median))
+
+        time_bins, inverse, counts = np.unique(
+            julian_seconds,
+            return_inverse=True,
+            return_counts=True,
         )
+        if len(time_bins) < _MIN_TIME_BINS:
+            continue
+        binned_magnitudes = np.bincount(
+            inverse,
+            weights=magnitudes,
+            minlength=len(time_bins),
+        ) / counts
+        median = float(np.median(binned_magnitudes))
+        scatter = float(
+            _MAD_TO_SIGMA
+            * np.median(np.abs(binned_magnitudes - median))
+        )
+        repeated_bins = counts > 1
+        if np.any(repeated_bins):
+            within_bin_residuals = magnitudes - binned_magnitudes[inverse]
+            residual_sum_squares = np.bincount(
+                inverse,
+                weights=within_bin_residuals**2,
+                minlength=len(time_bins),
+            )
+            degrees_of_freedom = int(np.sum(counts[repeated_bins] - 1))
+            within_bin_scatter = float(
+                np.sqrt(
+                    np.sum(residual_sum_squares[repeated_bins])
+                    / degrees_of_freedom
+                )
+            )
+        else:
+            within_bin_scatter = float("nan")
         rankings.append({
             "star": light_curve_path.parent.name,
             "observation_count": int(len(magnitudes)),
+            "time_bin_count": int(len(time_bins)),
+            "repeated_time_bin_count": int(np.count_nonzero(repeated_bins)),
             "median_magnitude": median,
             "variability_mag": scatter,
+            "within_bin_scatter_mag": within_bin_scatter,
         })
 
     return sorted(
@@ -66,8 +105,11 @@ def writeRankings(rankings, output_path):
                 "rank",
                 "star",
                 "observation_count",
+                "time_bin_count",
+                "repeated_time_bin_count",
                 "median_magnitude",
                 "variability_mag",
+                "within_bin_scatter_mag",
             ),
         )
         writer.writeheader()

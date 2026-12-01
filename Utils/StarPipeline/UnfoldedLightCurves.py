@@ -7,6 +7,7 @@ contain integer Julian-date seconds and magnitudes in units of 1e-4 mag.
 import argparse
 import datetime
 import fcntl
+import hashlib
 import os
 import tempfile
 from pathlib import Path
@@ -75,8 +76,8 @@ def _calibrate_frame(frame):
     return calibrated
 
 
-def _append_observations(filename, observations):
-    """Append unique encoded rows and atomically replace the per-star file."""
+def _write_observations(filename, observations):
+    """Atomically replace a star's output with its complete encoded series."""
     observations = np.asarray(observations, dtype=_OUTPUT_DTYPE)
     if not len(observations):
         return 0
@@ -86,17 +87,6 @@ def _append_observations(filename, observations):
     lock_path = filename.with_suffix(filename.suffix + ".lock")
     with lock_path.open("a+b") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        if filename.exists():
-            existing = np.load(filename, allow_pickle=False)
-            if existing.dtype != _OUTPUT_DTYPE or existing.ndim != 1:
-                raise ValueError(f"Invalid unfolded light-curve file: {filename}")
-            previous_count = len(existing)
-            observations = np.concatenate((existing, observations))
-        else:
-            previous_count = 0
-
-        observations = np.unique(observations)
-        added_count = len(observations) - previous_count
         temporary_path = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -114,10 +104,10 @@ def _append_observations(filename, observations):
         finally:
             if temporary_path is not None and temporary_path.exists():
                 temporary_path.unlink()
-    return max(0, added_count)
+    return len(observations)
 
 
-def _process_session(session_files, output_dir):
+def _process_session(session_files):
     from Utils.StarPipeline.Query import Query
 
     frames = {}
@@ -137,11 +127,10 @@ def _process_session(session_files, output_dir):
                 _encode_observation(jd, magnitude)
             )
 
-    added = 0
-    for star_name, rows in rows_by_star.items():
-        output_path = Path(output_dir) / star_name / "unfolded.npy"
-        added += _append_observations(output_path, rows)
-    return added
+    return {
+        star_name: np.asarray(rows, dtype=_OUTPUT_DTYPE)
+        for star_name, rows in rows_by_star.items()
+    }
 
 
 def processArchive(archive_root, output_dir=None):
@@ -149,7 +138,8 @@ def processArchive(archive_root, output_dir=None):
 
     Observation files are grouped by station and session so that only stars
     observed in the same station/frame contribute to an ensemble calibration.
-    Repeated runs do not duplicate identical encoded rows.
+    Outputs are rebuilt from the authoritative observation files on each run,
+    preserving separate observations even when their encoded values coincide.
     """
     archive_root = Path(archive_root).expanduser().resolve()
     if not archive_root.is_dir():
@@ -184,14 +174,40 @@ def processArchive(archive_root, output_dir=None):
                     (star_dir.name, filename)
                 )
 
-    total_added = 0
-    for (_, session), session_files in sorted(sessions.items()):
-        datetime.datetime.strptime(
-            "_".join(session),
-            "%Y%m%d_%H%M%S_%f",
-        )
-        total_added += _process_session(session_files, output_dir)
-    return total_added
+    output_dir.mkdir(parents=True, exist_ok=True)
+    staged_counts = {}
+    staged_paths = {}
+    with tempfile.TemporaryDirectory(
+        prefix=".unfolded-build-",
+        dir=output_dir,
+    ) as staging_dir:
+        for (_, session), session_files in sorted(sessions.items()):
+            datetime.datetime.strptime(
+                "_".join(session),
+                "%Y%m%d_%H%M%S_%f",
+            )
+            for star_name, observations in _process_session(session_files).items():
+                staged_path = staged_paths.get(star_name)
+                if staged_path is None:
+                    safe_name = hashlib.sha256(star_name.encode("utf-8")).hexdigest()
+                    staged_path = Path(staging_dir) / f"{safe_name}.bin"
+                    staged_paths[star_name] = staged_path
+                    staged_counts[star_name] = 0
+                with staged_path.open("ab") as staged_file:
+                    observations.tofile(staged_file)
+                staged_counts[star_name] += len(observations)
+
+        total_observations = 0
+        for star_name, count in staged_counts.items():
+            observations = np.fromfile(staged_paths[star_name], dtype=_OUTPUT_DTYPE)
+            if len(observations) != count:
+                raise IOError(
+                    f"Staged observation count mismatch for {star_name}: "
+                    f"expected {count}, read {len(observations)}"
+                )
+            output_path = output_dir / star_name / "unfolded.npy"
+            total_observations += _write_observations(output_path, observations)
+    return total_observations
 
 
 def main(argv=None):
@@ -208,7 +224,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     added = processArchive(args.archive_root, output_dir=args.output_dir)
-    print(f"Added {added} unfolded observations")
+    print(f"Wrote {added} unfolded observations")
 
 
 if __name__ == "__main__":

@@ -129,17 +129,23 @@ integer fields:
 | `magnitude` | Calibrated magnitude multiplied by 10,000 and rounded to the nearest `0.0001` mag |
 
 Divide the fields by their respective scales to recover Julian date and
-magnitude. Repeated runs append newly encountered points while suppressing
-identical encoded `(jd, magnitude)` rows. Files are written atomically, and a
-per-star lock prevents concurrent runs from losing appended data. The command
-accepts `--archive-root` and `--output-dir`; by default the output directory is
-a sibling named `unfolded`.
+magnitude. Separate observations are retained even if their encoded
+`(jd, magnitude)` values are identical. Each run rebuilds the output from the
+authoritative source files and atomically replaces each per-star file, so
+periodic runs include newly arrived observations without duplicating previous
+runs. A per-star lock serializes concurrent output writes. The command accepts
+`--archive-root` and `--output-dir`; by default the output directory is a
+sibling named `unfolded`.
 
-`Utils.StarPipeline.LightCurveAnalytics` reads these per-star arrays and ranks
-them by robust magnitude scatter, calculated as `1.4826 × MAD` (median
-absolute deviation). Stars with fewer than 10,000 finite observations are
-excluded. It writes a CSV containing rank, star name, finite observation
-count, median magnitude, and variability scatter in magnitudes.
+`Utils.StarPipeline.LightCurveAnalytics` groups observations by their stored
+JD-second and averages magnitudes within each time bin before ranking stars
+by robust scatter, calculated as `1.4826 × MAD` (median absolute deviation) of
+the binned magnitudes. Stars with fewer than 10,000 finite time bins are
+excluded. The CSV includes rank, star name, finite observation count, time-bin
+count, repeated-bin count, median binned magnitude, variability scatter, and
+pooled within-bin measurement scatter in magnitudes. The latter is a sample
+standard deviation pooled across bins that contain repeated observations; it
+is blank when no bin has multiple measurements.
 The default report is `variability_rankings.csv` in the unfolded root; the
 input root and report path can be set with `--unfolded-root` and `--output`.
 This is an initial variability ranking, not a periodicity test; long-term
