@@ -159,7 +159,7 @@ def processArchive(archive_root, output_dir=None):
         for path in archive_root.iterdir()
         if path.is_dir() and not path.name.startswith(".")
     )
-    for star_dir in tqdm.tqmd(star_dirs):
+    for star_dir in tqdm.tqdm(star_dirs):
         station_dirs = sorted(
             path
             for path in star_dir.iterdir()
