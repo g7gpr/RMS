@@ -9,6 +9,7 @@ import numpy as np
 
 _DEFAULT_UNFOLDED_ROOT = Path("/archive/lightcurves/data/stars/unfolded")
 _MAD_TO_SIGMA = 1.4826
+_MIN_OBSERVATIONS = 10_000
 
 
 def rankVariability(unfolded_root):
@@ -35,7 +36,7 @@ def rankVariability(unfolded_root):
 
         magnitudes = light_curve["magnitude"].astype(np.float64) / 10_000.0
         magnitudes = magnitudes[np.isfinite(magnitudes)]
-        if not len(magnitudes):
+        if len(magnitudes) < _MIN_OBSERVATIONS:
             continue
         median = float(np.median(magnitudes))
         scatter = float(

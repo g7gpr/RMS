@@ -137,8 +137,9 @@ a sibling named `unfolded`.
 
 `Utils.StarPipeline.LightCurveAnalytics` reads these per-star arrays and ranks
 them by robust magnitude scatter, calculated as `1.4826 × MAD` (median
-absolute deviation). It writes a CSV containing rank, star name, finite
-observation count, median magnitude, and variability scatter in magnitudes.
+absolute deviation). Stars with fewer than 10,000 finite observations are
+excluded. It writes a CSV containing rank, star name, finite observation
+count, median magnitude, and variability scatter in magnitudes.
 The default report is `variability_rankings.csv` in the unfolded root; the
 input root and report path can be set with `--unfolded-root` and `--output`.
 This is an initial variability ranking, not a periodicity test; long-term
