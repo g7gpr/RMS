@@ -124,7 +124,7 @@ _HTML = """<!doctype html>
       </select>
     </label>
     <label>Period (days; leave blank for unfolded plot) <input id="period" type="number" step="any" min="0"></label>
-    <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
+    <label>Phase/time bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
     <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
     <label><input id="plot-all-raw-data" type="checkbox"> Plot used observations in the top panel</label>
@@ -397,7 +397,7 @@ $('run-query').addEventListener('click', async () => {
             `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
             `Method: ${status.method} | ` +
             (status.period_days === null
-              ? 'Unfolded light curve | '
+              ? `Unfolded light curve | Time bins: ${status.phase_bins} | `
               : `Period: ${status.period_days} d | Bins: ${status.phase_bins} | `) +
             `Observations: ${status.use_all_observations ? 'all' : 'random sample, max 100,000'}`;
           $('results').hidden = false;
@@ -945,6 +945,7 @@ def _run_query(
                 figure = plotUnfoldedDifferential(
                     query,
                     method=method,
+                    time_bins=phase_bins,
                     output_dir=plot_path.parent,
                     output_filename=plot_path.name,
                 )

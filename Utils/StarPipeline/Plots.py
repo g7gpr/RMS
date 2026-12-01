@@ -259,6 +259,49 @@ def _bin_curve(x, y, n_bins):
     return np.asarray(centres), np.asarray(means), np.asarray(counts)
 
 
+def _bin_time_series(jd, magnitude, n_bins):
+    """Calculate mean Julian dates and magnitudes for equal-width time bins."""
+    if (
+        isinstance(n_bins, bool)
+        or not isinstance(n_bins, (int, np.integer))
+        or n_bins <= 0
+    ):
+        raise ValueError("n_bins must be a positive integer")
+    if len(jd) != len(magnitude):
+        raise ValueError("jd and magnitude must have the same length")
+    if not len(jd):
+        empty = np.asarray([], dtype=float)
+        return empty, empty, np.asarray([], dtype=int)
+
+    start_jd = np.min(jd)
+    end_jd = np.max(jd)
+    if start_jd == end_jd:
+        return (
+            np.asarray([np.mean(jd)]),
+            np.asarray([np.mean(magnitude)]),
+            np.asarray([len(jd)]),
+        )
+
+    bin_indices = np.floor(
+        (jd - start_jd) * n_bins / (end_jd - start_jd)
+    ).astype(int)
+    bin_indices = np.minimum(bin_indices, n_bins - 1)
+    populated_bins = np.unique(bin_indices)
+    binned_jd = []
+    binned_magnitude = []
+    counts = []
+    for bin_index in populated_bins:
+        in_bin = bin_indices == bin_index
+        binned_jd.append(np.mean(jd[in_bin]))
+        binned_magnitude.append(np.mean(magnitude[in_bin]))
+        counts.append(np.count_nonzero(in_bin))
+    return (
+        np.asarray(binned_jd),
+        np.asarray(binned_magnitude),
+        np.asarray(counts),
+    )
+
+
 def _duplicate_cycles(phase, values):
     """Repeat phase/value data across three adjacent cycles.
 
@@ -832,12 +875,19 @@ def plotDifferentialEnsemble(
 def plotUnfoldedDifferential(
     query,
     method="ensemble_mean",
+    time_bins=100,
     output_dir=".",
     output_filename=None,
 ):
-    """Plot an unfolded differential light curve against Julian date."""
+    """Plot a time-binned unfolded differential light curve against Julian date."""
     if not isinstance(query, _QUERY_TYPES):
         raise TypeError("Expected a Query instance")
+    if (
+        isinstance(time_bins, bool)
+        or not isinstance(time_bins, (int, np.integer))
+        or time_bins <= 0
+    ):
+        raise ValueError("time_bins must be a positive integer")
     jd, differential = query.differentialLightCurve(method=method)[:2]
     if not len(jd):
         raise RuntimeError(
@@ -846,21 +896,28 @@ def plotUnfoldedDifferential(
                 method,
             )
         )
+    binned_jd, binned_differential, bin_counts = _bin_time_series(
+        jd,
+        differential,
+        time_bins,
+    )
 
     figure, axis = plt.subplots(figsize=(12, 6))
-    axis.scatter(jd, differential, s=5, alpha=0.5)
+    axis.plot(binned_jd, binned_differential, "o-", markersize=3, linewidth=1)
     axis.invert_yaxis()
     axis.set_xlabel("Julian Date")
     _set_differential_magnitude_axis(
         axis,
         query.target_mag,
         method,
-        differential,
+        binned_differential,
     )
     axis.set_title(
-        "{} — unfolded differential light curve ({})".format(
+        "{} — unfolded differential light curve ({}; {} time bins, {} populated)".format(
             query.target_name,
             method.replace("_", " "),
+            time_bins,
+            len(bin_counts),
         )
     )
     axis.grid(True, alpha=0.3)
