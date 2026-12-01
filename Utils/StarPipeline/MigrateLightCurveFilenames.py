@@ -1,8 +1,8 @@
 """Add schema-version prefixes to archived light-curve filenames.
 
-Run without ``--apply`` to inspect the proposed migration first. The migration
-uses each NumPy file's dtype to select schema ``000`` (int16) or ``001``
-(int32).
+Run without ``--apply`` to inspect the proposed migration first. Legacy files
+are assumed to use schema ``000``; ``--detect-dtype`` loads each file to choose
+schema ``000`` (int16) or ``001`` (int32).
 """
 
 import argparse
@@ -35,20 +35,24 @@ def _schema_for_file(path):
         raise ValueError(f"unsupported observation dtype {data.dtype}") from exc
 
 
-def _target_path(path, schema):
+def _target_path(path, schema=None):
     """Build the schema-prefixed destination for a legacy or versioned name."""
     parts = path.stem.split("_")
     if len(parts) == 9:
         if parts[0] not in {"000", "001"}:
             raise ValueError(f"unsupported schema prefix {parts[0]!r}")
-        parts = parts[1:]
+        existing_schema = parts.pop(0)
+        if schema is None:
+            schema = existing_schema
     elif len(parts) != 8:
         raise ValueError(f"unexpected filename format ({len(parts)} fields)")
+    elif schema is None:
+        schema = "000"
 
     return path.with_name(f"{schema}_{'_'.join(parts)}{path.suffix}")
 
 
-def plan_migration(root):
+def plan_migration(root, detect_dtype=False):
     """Inspect files under root and return rename operations and any problems."""
     root = Path(root)
     if not root.is_dir():
@@ -64,7 +68,7 @@ def plan_migration(root):
             continue
 
         try:
-            schema = _schema_for_file(path)
+            schema = _schema_for_file(path) if detect_dtype else None
             target = _target_path(path, schema)
         except (OSError, ValueError, EOFError) as exc:
             errors.append(f"{path}: {exc}")
@@ -98,9 +102,14 @@ def main(argv=None):
         action="store_true",
         help="Perform the renames; without this option, only report the plan.",
     )
+    parser.add_argument(
+        "--detect-dtype",
+        action="store_true",
+        help="Load each file and select schema 000 for int16 or 001 for int32 (default: assume 000).",
+    )
     args = parser.parse_args(argv)
 
-    operations, errors = plan_migration(args.root)
+    operations, errors = plan_migration(args.root, detect_dtype=args.detect_dtype)
     action = "Renaming" if args.apply else "Would rename"
     print(f"{action} {len(operations)} file(s) under {args.root}")
 
