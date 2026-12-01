@@ -159,6 +159,7 @@ def processArchive(archive_root, output_dir=None):
         for path in archive_root.iterdir()
         if path.is_dir() and not path.name.startswith(".")
     )
+    print("Stage 1 of 3: Grouping observations by station and session")
     for star_dir in tqdm.tqdm(star_dirs):
         station_dirs = sorted(
             path
@@ -184,7 +185,8 @@ def processArchive(archive_root, output_dir=None):
         prefix=".unfolded-build-",
         dir=output_dir,
     ) as staging_dir:
-        for (_, session), session_files in sorted(sessions.items()):
+        print("Stage 2 of 3: Calibrating and staging per-star observations")
+        for (_, session), session_files in tqdm.tqdm(sorted(sessions.items())):
             datetime.datetime.strptime(
                 "_".join(session),
                 "%Y%m%d_%H%M%S_%f",
@@ -201,7 +203,8 @@ def processArchive(archive_root, output_dir=None):
                 staged_counts[star_name] += len(observations)
 
         total_observations = 0
-        for star_name, count in staged_counts.items():
+        print("Stage 3 of 3: Writing unfolded observations")
+        for star_name, count in tqdm.tqdm(staged_counts.items()):
             observations = np.fromfile(staged_paths[star_name], dtype=_OUTPUT_DTYPE)
             if len(observations) != count:
                 raise IOError(
