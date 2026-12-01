@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 import numpy as np
+from tqdm import tqdm
 
 
 DEFAULT_ROOT = "/archive/lightcurves/data/stars"
@@ -62,7 +63,7 @@ def plan_migration(root, detect_dtype=False):
     errors = []
     destinations = set()
 
-    for path in root.rglob("*.npy"):
+    for path in tqdm(list(root.rglob("*.npy")), desc="Scanning light-curve files", unit="file"):
         if path.is_symlink():
             errors.append(f"{path}: refusing to migrate a symbolic link")
             continue
