@@ -15,6 +15,9 @@ import numpy as np
 
 
 _LOG = logging.getLogger(__name__)
+_DEFAULT_CONSTELLATION_LINES = (
+    Path(__file__).resolve().parents[2] / "share" / "constellation_lines.csv"
+)
 
 
 def _hemisphere_coordinates(ra, dec):
@@ -22,6 +25,51 @@ def _hemisphere_coordinates(ra, dec):
     theta = np.deg2rad(ra)
     radius = 90.0 - np.abs(dec)
     return theta, radius
+
+
+def _read_constellation_lines(filename):
+    """Read line endpoints as RA degrees, Dec degrees."""
+    try:
+        lines = np.loadtxt(filename, delimiter=",", ndmin=2)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Unable to read constellation line data from {filename}") from exc
+    if lines.ndim != 2 or lines.shape[1] != 4 or not np.all(np.isfinite(lines)):
+        raise ValueError(f"Expected four finite columns in constellation line data: {filename}")
+    if np.any((lines[:, (0, 2)] < 0) | (lines[:, (0, 2)] > 360)):
+        raise ValueError(f"Constellation RA values must be in [0, 360] degrees: {filename}")
+    if np.any((lines[:, (1, 3)] < -90) | (lines[:, (1, 3)] > 90)):
+        raise ValueError(f"Constellation declinations must be in [-90, 90] degrees: {filename}")
+    return lines
+
+
+def _hemisphere_line_coordinates(line, north):
+    """Return a line clipped to one hemisphere as polar coordinate arrays."""
+    ra1, dec1, ra2, dec2 = line
+    delta_ra = (ra2 - ra1 + 180.0) % 360.0 - 180.0
+
+    dec1_in_hemisphere = dec1 >= 0 if north else dec1 <= 0
+    dec2_in_hemisphere = dec2 >= 0 if north else dec2 <= 0
+    if dec1_in_hemisphere and dec2_in_hemisphere:
+        ras = np.array([ra1, ra1 + delta_ra]) % 360.0
+        decs = np.array([dec1, dec2])
+    elif dec1_in_hemisphere:
+        fraction = dec1 / (dec1 - dec2)
+        ras = np.array([ra1, ra1 + fraction * delta_ra]) % 360.0
+        decs = np.array([dec1, 0.0])
+    elif dec2_in_hemisphere:
+        fraction = dec1 / (dec1 - dec2)
+        crossing_ra = ra1 + fraction * delta_ra
+        ras = np.array([crossing_ra, ra1 + delta_ra]) % 360.0
+        decs = np.array([0.0, dec2])
+    else:
+        return np.empty(0), np.empty(0)
+
+    return _hemisphere_coordinates(ras, decs)
+
+
+def _brightest_star_indices(magnitudes, limit=100):
+    """Return indices of the lowest-magnitude stars, in brightness order."""
+    return np.argsort(magnitudes, kind="stable")[:limit]
 
 
 def _catalog_metadata(filename):
@@ -94,14 +142,25 @@ def readStarCatalog(archive_root):
     return ras, decs, magnitudes
 
 
-def plotStarCatalog(archive_root, output_path, dpi=200):
-    """Create and save north- and south-hemisphere circular catalogue maps."""
+def plotStarCatalog(
+    archive_root,
+    output_path,
+    dpi=200,
+    constellation_lines_path=_DEFAULT_CONSTELLATION_LINES,
+):
+    """Save circular hemisphere maps of the 100 brightest stars and constellation lines."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
 
     ras, decs, magnitudes = readStarCatalog(archive_root)
     if not len(ras):
         raise ValueError(f"No valid observation files found under {archive_root}")
+    constellation_lines = _read_constellation_lines(constellation_lines_path)
+
+    brightest = _brightest_star_indices(magnitudes)
+    ras = ras[brightest]
+    decs = decs[brightest]
+    magnitudes = magnitudes[brightest]
 
     fig, axes = plt.subplots(
         1,
@@ -117,10 +176,21 @@ def plotStarCatalog(archive_root, output_path, dpi=200):
     else:
         sizes = np.interp(magnitudes, [magnitude_min, magnitude_max], [34.0, 2.0])
 
-    for axis, hemisphere_mask, sign, title in (
-        (axes[0], decs >= 0, "", "Northern hemisphere"),
-        (axes[1], decs < 0, "-", "Southern hemisphere"),
+    for axis, hemisphere_mask, north, sign, title in (
+        (axes[0], decs >= 0, True, "", "Northern hemisphere"),
+        (axes[1], decs < 0, False, "-", "Southern hemisphere"),
     ):
+        for line in constellation_lines:
+            theta, radius = _hemisphere_line_coordinates(line, north=north)
+            if len(theta):
+                axis.plot(
+                    theta,
+                    radius,
+                    color="#777777",
+                    linewidth=0.65,
+                    alpha=0.65,
+                    zorder=1,
+                )
         theta, radius = _hemisphere_coordinates(ras[hemisphere_mask], decs[hemisphere_mask])
         hemisphere_sizes = sizes[hemisphere_mask]
         axis.scatter(
@@ -131,6 +201,7 @@ def plotStarCatalog(archive_root, output_path, dpi=200):
             alpha=0.65,
             linewidths=0,
             rasterized=True,
+            zorder=2,
         )
         axis.set_theta_zero_location("N")
         axis.set_theta_direction(-1)
@@ -200,6 +271,11 @@ def main(argv=None):
         help="Output image path",
     )
     parser.add_argument(
+        "--constellation-lines",
+        default=str(_DEFAULT_CONSTELLATION_LINES),
+        help="CSV file with RA/Dec coordinates in degrees for constellation line endpoints",
+    )
+    parser.add_argument(
         "--dpi",
         type=int,
         default=200,
@@ -207,7 +283,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    plotStarCatalog(args.archive_root, args.output, dpi=args.dpi)
+    plotStarCatalog(
+        args.archive_root,
+        args.output,
+        dpi=args.dpi,
+        constellation_lines_path=args.constellation_lines,
+    )
 
 
 if __name__ == "__main__":
