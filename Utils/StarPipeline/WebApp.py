@@ -71,6 +71,7 @@ _HTML = """<!doctype html>
     button { cursor: pointer; }
     .star-list { display: grid; gap: .35rem; margin: .75rem 0; }
     .star-option { border-bottom: 1px solid #eee; padding: .35rem; }
+    .choice-hint { border: 1px solid #bbb; border-radius: 6px; padding: .5rem .75rem; margin: .25rem 0 1rem; }
     .status { white-space: pre-wrap; margin: 1rem 0; color: #333; }
     .error { color: #a00; }
     img { max-width: 100%; height: auto; }
@@ -86,6 +87,7 @@ _HTML = """<!doctype html>
         <option value="">Loading variable stars…</option>
       </select>
     </label>
+    <p class="choice-hint">Choose a known variable star above or enter coordinates below; these are alternative ways to find a target.</p>
     <button id="load-variable-star" type="submit">Find selected star</button>
   </form>
   <form id="coordinates-form">
@@ -288,6 +290,21 @@ $('variable-star-form').addEventListener('submit', async (event) => {
     $('period').value = String(star.period_days);
     await findTargetCandidates(star.ra, star.dec, true);
   } catch (error) { showError(error); }
+});
+
+$('variable-star-select').addEventListener('mousedown', (event) => {
+  event.currentTarget.dataset.valueOnMouseDown = event.currentTarget.value;
+});
+
+$('variable-star-select').addEventListener('mouseup', (event) => {
+  const select = event.currentTarget;
+  const valueOnMouseDown = select.dataset.valueOnMouseDown;
+  setTimeout(() => {
+    if (valueOnMouseDown !== undefined && select.value !== valueOnMouseDown) {
+      $('variable-star-form').requestSubmit();
+    }
+    delete select.dataset.valueOnMouseDown;
+  }, 0);
 });
 
 loadVariableStars().catch(showError);
