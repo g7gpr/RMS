@@ -1,0 +1,208 @@
+"""Plot the catalogue stars present in a StarPipeline light-curve archive.
+
+Each star is represented once, using the circular-mean catalogue RA, mean
+catalogue declination, and median catalogue magnitude found in its raw session
+filenames. Raw files are retained after compaction, so compacted archives are
+covered without opening their observation arrays.
+"""
+
+import argparse
+import logging
+import os
+from pathlib import Path
+
+import numpy as np
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _catalog_metadata(filename):
+    """Return catalogue magnitude, RA, and Dec encoded in a session filename."""
+    parts = filename.stem.split("_")
+    if len(parts) == 9 and (parts[0] in {"000", "001"} or parts[1] in {"000", "001"}):
+        magnitude, ra, dec = parts[5:8]
+    elif len(parts) == 8:
+        magnitude, ra, dec = parts[4:7]
+    else:
+        return None
+
+    try:
+        magnitude, ra, dec = (int(value) / 1e6 for value in (magnitude, ra, dec))
+    except ValueError as exc:
+        raise ValueError(f"Invalid catalogue metadata in observation filename: {filename}") from exc
+
+    if not np.all(np.isfinite([magnitude, ra, dec])) or not -90 <= dec <= 90:
+        raise ValueError(f"Out-of-range catalogue metadata in observation filename: {filename}")
+
+    return magnitude, ra % 360.0, dec
+
+
+def readStarCatalog(archive_root):
+    """Read unique observed stars from raw session-file names.
+
+    Returns:
+        tuple of three NumPy arrays: right ascension in degrees, declination
+        in degrees, and catalogue magnitude.
+    """
+    archive_root = Path(archive_root).expanduser()
+    if not archive_root.is_dir():
+        raise NotADirectoryError(f"Light-curve archive root does not exist: {archive_root}")
+
+    star_data = {}
+    for directory, subdirectories, filenames in os.walk(archive_root):
+        subdirectories[:] = sorted(name for name in subdirectories if not name.startswith("."))
+        directory_path = Path(directory)
+        relative_directory = directory_path.relative_to(archive_root)
+        if not relative_directory.parts:
+            continue
+        star_name = relative_directory.parts[0]
+
+        for filename in filenames:
+            if not filename.endswith(".npy"):
+                continue
+            metadata = _catalog_metadata(directory_path / filename)
+            if metadata is not None:
+                star_data.setdefault(star_name, []).append(metadata)
+
+    if not star_data:
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+        )
+
+    names = sorted(star_data)
+    ras = np.empty(len(names), dtype=np.float64)
+    decs = np.empty(len(names), dtype=np.float64)
+    magnitudes = np.empty(len(names), dtype=np.float64)
+    for index, name in enumerate(names):
+        records = np.asarray(star_data[name], dtype=np.float64)
+        ra_radians = np.deg2rad(records[:, 1])
+        mean_ra = np.rad2deg(np.arctan2(np.mean(np.sin(ra_radians)), np.mean(np.cos(ra_radians))))
+        ras[index] = 0.0 if np.isclose(mean_ra % 360.0, 360.0) else mean_ra % 360.0
+        decs[index] = np.mean(records[:, 2])
+        magnitudes[index] = np.median(records[:, 0])
+
+    return ras, decs, magnitudes
+
+
+def plotStarCatalog(archive_root, output_path, dpi=200):
+    """Create and save north- and south-hemisphere circular catalogue maps."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    ras, decs, magnitudes = readStarCatalog(archive_root)
+    if not len(ras):
+        raise ValueError(f"No valid observation files found under {archive_root}")
+
+    fig, axes = plt.subplots(
+        1,
+        2,
+        figsize=(24, 13),
+        subplot_kw={"projection": "polar"},
+        constrained_layout=True,
+    )
+    magnitude_min = float(np.min(magnitudes))
+    magnitude_max = float(np.max(magnitudes))
+    if magnitude_max == magnitude_min:
+        sizes = np.full(len(magnitudes), 8.0)
+    else:
+        sizes = np.interp(magnitudes, [magnitude_min, magnitude_max], [34.0, 2.0])
+
+    for axis, hemisphere_mask, sign, title in (
+        (axes[0], decs >= 0, "", "Northern hemisphere"),
+        (axes[1], decs < 0, "-", "Southern hemisphere"),
+    ):
+        hemisphere_ras = ras[hemisphere_mask]
+        hemisphere_decs = decs[hemisphere_mask]
+        hemisphere_sizes = sizes[hemisphere_mask]
+        axis.scatter(
+            np.deg2rad(hemisphere_ras),
+            np.deg2rad(90.0 - np.abs(hemisphere_decs)),
+            s=hemisphere_sizes,
+            c="#173f5f",
+            alpha=0.65,
+            linewidths=0,
+            rasterized=True,
+        )
+        axis.set_theta_zero_location("N")
+        axis.set_theta_direction(-1)
+        axis.set_ylim(0, 90)
+        axis.set_yticks([0, 30, 60, 90])
+        axis.set_yticklabels(
+            [f"{sign}{90 - radius}\N{DEGREE SIGN}" for radius in (0, 30, 60, 90)]
+        )
+        axis.set_rlabel_position(225 if not sign else 135)
+        axis.set_thetagrids(
+            np.arange(0, 360, 30),
+            labels=[f"{hour}h" for hour in range(0, 24, 2)],
+        )
+        axis.grid(color="0.75", linewidth=0.7)
+        axis.set_title(
+            f"{title} ({int(np.count_nonzero(hemisphere_mask)):,} stars)",
+            pad=28,
+        )
+
+    legend_magnitudes = np.linspace(
+        magnitude_min,
+        magnitude_max,
+        min(5, max(2, len(np.unique(magnitudes)))),
+    )
+    legend_handles = []
+    for magnitude in np.unique(np.round(legend_magnitudes, 1)):
+        size = 8.0 if magnitude_max == magnitude_min else float(
+            np.interp(magnitude, [magnitude_min, magnitude_max], [34.0, 2.0])
+        )
+        legend_handles.append(
+            Line2D(
+                [],
+                [],
+                marker="o",
+                linestyle="",
+                color="#173f5f",
+                markersize=np.sqrt(size),
+                label=f"{magnitude:g}",
+            )
+        )
+    fig.legend(
+        handles=legend_handles,
+        title="Catalogue magnitude",
+        loc="lower center",
+        ncol=len(legend_handles),
+        frameon=False,
+    )
+
+    output_path = Path(output_path).expanduser()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    _LOG.info("Saved %d-star sky map to %s", len(ras), output_path)
+    return output_path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--archive-root",
+        default="/archive/lightcurves/data/stars/star",
+        help="Per-star light-curve archive root",
+    )
+    parser.add_argument(
+        "--output",
+        default="star_catalog_hemispheres.png",
+        help="Output image path",
+    )
+    parser.add_argument(
+        "--dpi",
+        type=int,
+        default=200,
+        help="Output resolution in dots per inch",
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    plotStarCatalog(args.archive_root, args.output, dpi=args.dpi)
+
+
+if __name__ == "__main__":
+    main()
