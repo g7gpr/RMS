@@ -101,7 +101,7 @@ _HTML = """<!doctype html>
     <label>Choose catalogue star <select id="target-select"></select></label>
   </section>
 
-  <section id="query-section" hidden>
+  <section id="query-section" hidden>   
     <h2>References and plot settings</h2>
     <p>Defaults are selected automatically. Uncheck or check stars to choose the ensemble.</p>
     <div id="default-references" class="star-list"></div>
@@ -286,7 +286,7 @@ $('variable-star-form').addEventListener('submit', async (event) => {
   try {
     const selectedIndex = $('variable-star-select').value;
     const star = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
-    if (!star) throw new Error('Select a known variable star first.');
+    if (!star) throw new Error('Select a known variable star or enter coordinates first.');
     $('period').value = String(star.period_days);
     await findTargetCandidates(star.ra, star.dec, true);
   } catch (error) { showError(error); }
