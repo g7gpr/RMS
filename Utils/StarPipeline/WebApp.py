@@ -105,7 +105,7 @@ _HTML = """<!doctype html>
     <fieldset>
       <legend>Add a custom reference by coordinates</legend>
       <label>RA (decimal degrees) <input id="reference-ra" type="number" step="any" min="0" max="360"></label>
-      <label>Dec (decimal degrees) <input id="reference-dec" type="number" step="any" min="-90" max="90"></label>
+      <label>Dec (decimal degrees) <input id="reference-dec" type="number" step="any" min="-90" max="90"></label>   
       <button id="find-reference" type="button">Find reference candidates</button>
       <label id="custom-candidates-label" hidden>Candidate
         <select id="custom-candidates"></select>
