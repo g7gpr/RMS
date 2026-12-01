@@ -17,6 +17,13 @@ import numpy as np
 _LOG = logging.getLogger(__name__)
 
 
+def _hemisphere_coordinates(ra, dec):
+    """Map equatorial coordinates to polar angle and angular distance from a pole."""
+    theta = np.deg2rad(ra)
+    radius = 90.0 - np.abs(dec)
+    return theta, radius
+
+
 def _catalog_metadata(filename):
     """Return catalogue magnitude, RA, and Dec encoded in a session filename."""
     parts = filename.stem.split("_")
@@ -114,12 +121,11 @@ def plotStarCatalog(archive_root, output_path, dpi=200):
         (axes[0], decs >= 0, "", "Northern hemisphere"),
         (axes[1], decs < 0, "-", "Southern hemisphere"),
     ):
-        hemisphere_ras = ras[hemisphere_mask]
-        hemisphere_decs = decs[hemisphere_mask]
+        theta, radius = _hemisphere_coordinates(ras[hemisphere_mask], decs[hemisphere_mask])
         hemisphere_sizes = sizes[hemisphere_mask]
         axis.scatter(
-            np.deg2rad(hemisphere_ras),
-            np.deg2rad(90.0 - np.abs(hemisphere_decs)),
+            theta,
+            radius,
             s=hemisphere_sizes,
             c="#173f5f",
             alpha=0.65,
