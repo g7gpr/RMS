@@ -1,4 +1,4 @@
-"""Add schema versions after the station ID in archived light-curve filenames.
+"""Put schema versions after the station ID in archived light-curve filenames.
 
 Run without ``--apply`` to inspect the proposed migration first. Legacy files
 are assumed to use schema ``000``; ``--detect-dtype`` loads each file to choose
@@ -21,7 +21,7 @@ SUPPORTED_DTYPES = {
 
 
 def _schema_for_file(path):
-    """Return the schema prefix matching an observation file's array dtype."""
+    """Return the schema version matching an observation file's array dtype."""
     data = np.load(path, mmap_mode="r", allow_pickle=False)
     if data.ndim == 1:
         valid_shape = data.shape[0] == 11
@@ -49,7 +49,7 @@ def _target_path(path, schema=None):
             station = parts[1]
             metadata = parts[2:]
         else:
-            raise ValueError(f"unsupported schema version in filename")
+            raise ValueError("unsupported schema version in filename")
         if schema is None:
             schema = existing_schema
     elif len(parts) != 8:

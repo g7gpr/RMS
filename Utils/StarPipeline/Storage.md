@@ -20,7 +20,7 @@ The worker writes one file per star, station, and observation session:
 <archive_root>/
     <catalogue_star_name>/
         <station_id>/
-            <session_and_metadata>.npy
+            <station>_<schema>_<session_and_metadata>.npy
 ```
 
 The current worker passes `/archive/lightcurves/data/stars/star` as
@@ -72,7 +72,7 @@ builds the filename. Pixel scale is rounded to integer thousandths. The query
 reader uses the timestamp and these encoded values to reconstruct fields not
 repeated in each record.
 
-The reader also accepts legacy eight-field filenames as schema `000`, and the
+The reader also accepts legacy eight-field filenames as schema `000`, and
 temporary schema-first names (`000_<station>_...` or `001_<station>_...`) for
 compatibility. The one-time migration utility rewrites legacy and schema-first
 names to the current station-first format.
@@ -101,7 +101,7 @@ The JD offset has a nominal step of `0.0001` day (8.64 seconds); because the
 writer converts with `int`, it truncates rather than rounds. Residual magnitude
 has a nominal step of `0.01` magnitude and is rounded before storage. FWHM and
 SNR have nominal steps of `0.01` in their respective units. Xi and Eta are
-converted to `int16` when the record array is built, so their sub-arcsecond
+converted to integers when the record array is built, so their sub-arcsecond
 fraction is not preserved.
 
 The writer stores records as `int16` when every value fits its signed range;
@@ -170,9 +170,9 @@ format.
 - Star and station directory names are part of the lookup path.
 - The station field in the query structured dtype is limited to six Unicode
   characters.
-- The writer's integer encoding may lose precision or exceed the signed
-  16-bit range; format changes should include validation and reader/writer
-  compatibility handling.
+- The writer's integer encoding may lose precision. It checks the signed
+  16-bit range and stores the whole file as signed `int32` when any value
+  exceeds it; format changes should preserve the schema/dtype match.
 
 For query behavior and return values, see
 [`API specification.md`](API%20specification.md).
