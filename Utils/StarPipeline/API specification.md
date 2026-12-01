@@ -63,6 +63,13 @@ accepts only query-protocol messages: it does not provide a shell, command
 execution, PTY, or SFTP access. The server machine must have this repository or
 the package installed, its dependencies, and access to the archive.
 
+The existing `Query` constructor can also select the remote implementation by
+providing both `host` and `port`. In that form it returns a `QueryRemote`
+instance; also provide the SSH username and client private-key path. A supplied
+`catalog` remains local and is useful to callers such as CSV plotting that
+resolve reference coordinates themselves. `config` and `archive_path` cannot
+be supplied remotely because those paths are controlled by the server.
+
 Generate a client key on the client machine, then install its `.pub` contents
 in a dedicated authorized-keys file on the server. The service accepts plain
 OpenSSH public-key lines; it skips authorized-key option-prefixed entries:
@@ -312,6 +319,11 @@ default to `ensemble_mean`. An optional `method` column or function argument
 can override the method. The function returns the PDF path when a PDF is
 generated; `show=True` is required to display figures. In CSV mode,
 `output_dir` is retained for API compatibility but is not used.
+To query the archive through `QueryServer`, supply `host`, `port`, `username`,
+and `key_filename` keyword arguments (and optionally `known_hosts` and
+`passphrase`). The client-side catalogue still resolves reference coordinates;
+target and archive queries run on the server. Remote connections are closed
+after each row.
 
 The WebApp also provides a known-variable-star dropdown backed by
 `share/variable_stars/VariableStars.csv`. Selecting a star searches the
@@ -334,6 +346,22 @@ without displaying them unless `--show` is supplied. For example:
     --output-dir ./plots \
     --pdf-output ./plots/targets.pdf \
     --include-station-map
+```
+
+CSV queries can use the remote archive by adding the connection options. The
+client key should be unencrypted for CLI use, and the server host key must
+already be trusted in `known_hosts`:
+
+```bash
+~/vRMS/bin/python Utils/StarPipeline/Plots.py \
+    --config .config \
+    --csv targets.csv \
+    --pdf-output ./plots/targets.pdf \
+    --remote-host 192.168.217.110 \
+    --remote-port 2222 \
+    --remote-username query-client \
+    --remote-key ~/.ssh/starpipeline_query \
+    --remote-known-hosts ~/.ssh/known_hosts
 ```
 
 ## Internal web proof of concept

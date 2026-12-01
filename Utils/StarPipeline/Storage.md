@@ -106,7 +106,65 @@ fraction is not preserved.
 
 The writer stores records as `int16` when every value fits its signed range;
 otherwise it stores the whole file as `int32`. The schema in the filename must
-match the array dtype.
+match the array dtype. Raw files are written to a temporary file in the
+station directory and atomically renamed into place, so readers and the
+compactor do not encounter a partially written `.npy` file.
+
+## Incremental compacted archive
+
+Raw per-session files remain authoritative and are never removed by
+compaction. The compactor adds immutable, compressed NumPy chunks, partitioned
+by star, station, and the session-start year:
+
+```text
+<star>/<station>/.compacted/<year>/
+    manifest.json
+    chunk_<unique-id>.npz
+```
+
+Each chunk stores:
+
+| Array | Contents |
+|---|---|
+| `observations` | Structured observations with the same fields and dtype as `Query.OBSERVATION_DTYPE` |
+| `source_ids` | Original session filename path relative to the station directory, repeated for each observation |
+| `session_start_jd` | Session start Julian date, repeated for each observation |
+
+The observation records retain station, observation time, catalogue magnitude
+and coordinates, and pixel scale per observation. In particular, pixel scale
+is not assumed constant across sessions. `source_ids` and
+`session_start_jd` preserve session provenance previously available from
+source filenames. The manifest lists every source file included in its chunks
+and the chunk files themselves.
+
+The compaction worker scans all star/station directories. The first run for a
+year compacts all of its source files immediately, even when fewer than the
+configured threshold are present. Later runs add a chunk when at least
+`--min-new-files` uncompacted sessions have accumulated for that year
+(default: 10). Files below the threshold remain available to queries as raw
+files and are picked up by a later run. A lock serializes compaction of an
+individual station/year. Chunks are written first; then the manifest is
+atomically replaced. An interrupted run therefore leaves the previous
+manifest and all raw source files intact. Unreferenced chunk files from an
+interrupted publication are harmless and are not read.
+
+The query reader loads the chunks listed in each manifest, then reads only raw
+files whose relative source paths are not listed as compacted. It never removes
+or modifies source sessions. Query results continue to use the same structured
+observation dtype regardless of whether a row came from a compacted chunk or a
+raw session file.
+
+Run a dry-run first, then execute the compactor:
+
+```bash
+~/vRMS/bin/python -m Utils.StarPipeline.CompactLightCurves --dry-run
+~/vRMS/bin/python -m Utils.StarPipeline.CompactLightCurves
+```
+
+Use `--archive-root PATH` to select a different archive and
+`--min-new-files COUNT` to change the incremental batch threshold. The command
+is suitable for periodic scheduling; repeated runs are idempotent when there
+are no new source sessions.
 
 ## Reconstructed query observations
 

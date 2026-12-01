@@ -767,7 +767,22 @@ def process(sys_con, path_to_job, cat, cache_path):
                                     schema_version = "000"
 
                                 filename = dirname / f"{session_station}_{schema_version}_{filename_metadata}"
-                                np.save(filename, array_to_save)
+                                temporary_file = tempfile.NamedTemporaryFile(
+                                    dir=dirname,
+                                    prefix=f".{filename.name}.",
+                                    suffix=".tmp",
+                                    delete=False,
+                                )
+                                temporary_path = Path(temporary_file.name)
+                                try:
+                                    with temporary_file:
+                                        np.save(temporary_file, array_to_save)
+                                        temporary_file.flush()
+                                        os.fsync(temporary_file.fileno())
+                                    os.replace(str(temporary_path), str(filename))
+                                finally:
+                                    if temporary_path.exists():
+                                        temporary_path.unlink()
                                 success_save = True
                             except Exception as e:
                                 success_save = False

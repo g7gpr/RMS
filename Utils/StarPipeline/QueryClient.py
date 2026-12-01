@@ -260,3 +260,56 @@ class QueryClient:
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
+
+
+class QueryRemote(QueryClient):
+    """Query-compatible remote implementation selected by ``Query``."""
+
+    _DIFFERENTIAL_METHODS = (
+        "ensemble_mean",
+        "ensemble_median",
+        "single_reference",
+    )
+
+    def __init__(
+        self,
+        ra,
+        dec,
+        earliest_jd=None,
+        latest_jd=None,
+        catalog=None,
+        config=None,
+        archive_path=None,
+        target_name=None,
+        *,
+        host,
+        port,
+        username,
+        key_filename,
+        known_hosts=None,
+        passphrase=None,
+        connect_timeout=15,
+        auth_timeout=15,
+        channel_timeout=300,
+    ):
+        if config is not None or archive_path is not None:
+            raise ValueError(
+                "Remote Query uses the server's configured config and archive paths"
+            )
+        super().__init__(
+            ra,
+            dec,
+            earliest_jd=earliest_jd,
+            latest_jd=latest_jd,
+            target_name=target_name,
+            host=host,
+            port=port,
+            username=username,
+            key_filename=key_filename,
+            known_hosts=known_hosts,
+            passphrase=passphrase,
+            connect_timeout=connect_timeout,
+            auth_timeout=auth_timeout,
+            channel_timeout=channel_timeout,
+        )
+        self.catalog = catalog

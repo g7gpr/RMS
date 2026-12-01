@@ -31,10 +31,12 @@ from matplotlib.collections import LineCollection
 
 import RMS.ConfigReader as cr
 from Utils.StarPipeline.Query import Query
+from Utils.StarPipeline.QueryClient import QueryRemote
 from Utils.StarPipeline.LightCurves import encodeOffsetGnomonic
 from RMS.Formats.StarCatalogQueries import Catalog
 
 
+_QUERY_TYPES = (Query, QueryRemote)
 
 
 DEFAULT_PLOT_DIR = "/archive/lightcurves/plots"
@@ -225,7 +227,7 @@ def _require_observations(query):
         TypeError: If ``query`` is not a ``Query`` instance.
         RuntimeError: If the query contains no target observations.
     """
-    if not isinstance(query, Query):
+    if not isinstance(query, _QUERY_TYPES):
         raise TypeError("Expected a Query instance")
     observations = query.rawLightCurve()
     if not len(observations):
@@ -564,7 +566,7 @@ def plotAllStars(queries, output_path=None, show=False):
         TypeError: If an item is not a ``Query`` instance.
         RuntimeError: If any query has no target observations.
     """
-    if isinstance(queries, Query):
+    if isinstance(queries, _QUERY_TYPES):
         queries = [queries]
     queries = list(queries)
     if not queries:
@@ -620,7 +622,7 @@ def saveBinnedPlots(
         RuntimeError: If any query has no target observations.
         OSError: If the output directory or a plot cannot be written.
     """
-    if isinstance(queries, Query):
+    if isinstance(queries, _QUERY_TYPES):
         queries = [queries]
     output_dir = Path(os.path.expanduser(str(output_dir)))
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -870,7 +872,7 @@ def plotQueryLayout(
         RuntimeError: If required raw or differential observations are missing.
         OSError: If the figure cannot be saved.
     """
-    if not isinstance(query, Query):
+    if not isinstance(query, _QUERY_TYPES):
         raise TypeError("Expected a Query instance")
     if period_days <= 0:
         raise ValueError("period_days must be greater than zero")
@@ -1252,6 +1254,12 @@ def plotQueriesFromCsv(
     show=False,
     pdf_path=None,
     include_station_map=False,
+    host=None,
+    port=None,
+    username=None,
+    key_filename=None,
+    known_hosts=None,
+    passphrase=None,
 ):
     """Create a multipage PDF from plots generated for CSV records.
 
@@ -1272,6 +1280,14 @@ def plotQueriesFromCsv(
         pdf_path: [str or Path or None] Destination for the multipage PDF.
         include_station_map: [bool] If true, include a map of contributing
             stations in every generated plot.
+        host: [str or None] Remote QueryServer host; if supplied, queries run
+            through QueryRemote instead of locally.
+        port: [int or None] Remote QueryServer port. Required with ``host``.
+        username: [str or None] SSH username for public-key authentication.
+        key_filename: [str or Path or None] Client private-key path.
+        known_hosts: [str or Path or None] Optional known-hosts file; system
+            host keys are also checked.
+        passphrase: [str or None] Passphrase for an encrypted private key.
 
     Return:
         [list] Path to the generated PDF, or an empty list if no PDF page was
@@ -1287,6 +1303,12 @@ def plotQueriesFromCsv(
             show=show,
             pdf_path=pdf_path,
             include_station_map=include_station_map,
+            host=host,
+            port=port,
+            username=username,
+            key_filename=key_filename,
+            known_hosts=known_hosts,
+            passphrase=passphrase,
             temporary_dir=temporary_dir,
         )
 
@@ -1299,6 +1321,12 @@ def _plotQueriesFromCsv(
     show=False,
     pdf_path=None,
     include_station_map=False,
+    host=None,
+    port=None,
+    username=None,
+    key_filename=None,
+    known_hosts=None,
+    passphrase=None,
 ):
     """Create one Query layout plot for each coordinate-based CSV record.
 
@@ -1327,6 +1355,14 @@ def _plotQueriesFromCsv(
             plot.
         include_station_map: [bool] If true, add a map of contributing
             stations to every generated plot.
+        host: [str or None] Remote QueryServer host; if supplied, queries run
+            through QueryRemote instead of locally.
+        port: [int or None] Remote QueryServer port. Required with ``host``.
+        username: [str or None] SSH username for public-key authentication.
+        key_filename: [str or Path or None] Client private-key path.
+        known_hosts: [str or Path or None] Optional known-hosts file; system
+            host keys are also checked.
+        passphrase: [str or None] Passphrase for an encrypted private key.
 
     Return:
         [list] Path to the generated PDF, or an empty list if no PDF page was
@@ -1335,12 +1371,31 @@ def _plotQueriesFromCsv(
     Raises:
         ValueError: If required CSV headers or row values are invalid, a
             coordinate cannot be resolved, or a row cannot produce a plot.
+        TypeError: If remote connection options are incomplete.
         FileNotFoundError: If ``csv_path`` does not exist.
         OSError: If the CSV, generated PNGs, or PDF cannot be read or written.
     """
     output_paths = []
     figures = []
     image_paths = []
+    remote_options = {}
+    remote_requested = any(
+        option is not None
+        for option in (host, port, username, key_filename, known_hosts, passphrase)
+    )
+    if remote_requested:
+        if host is None or port is None or username is None or key_filename is None:
+            raise TypeError(
+                "Remote queries require host, port, username, and key_filename"
+            )
+        remote_options = {
+            "host": host,
+            "port": port,
+            "username": username,
+            "key_filename": key_filename,
+            "known_hosts": known_hosts,
+            "passphrase": passphrase,
+        }
     if pdf_path is not None:
         pdf_path = Path(os.path.expanduser(str(pdf_path)))
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1360,6 +1415,7 @@ def _plotQueriesFromCsv(
                 if not any(value and value.strip() for value in row.values() if value is not None):
                     continue
                 figure = None
+                query = None
                 try:
                     period_days = float(row["period_days"])
                     if period_days <= 0:
@@ -1367,7 +1423,12 @@ def _plotQueriesFromCsv(
 
                     target_ra = float(row["target_ra"])
                     target_dec = float(row["target_dec"])
-                    query = Query(target_ra, target_dec, catalog=catalog)
+                    query = Query(
+                        target_ra,
+                        target_dec,
+                        catalog=catalog,
+                        **remote_options,
+                    )
                     target_title = (row.get("target_star") or "").strip() or None
 
                     reference_names = []
@@ -1463,6 +1524,9 @@ def _plotQueriesFromCsv(
                             error,
                         )
                     )
+                finally:
+                    if query is not None and hasattr(query, "close"):
+                        query.close()
     finally:
         if pdf_path is not None and image_paths:
             with PdfPages(str(pdf_path)) as pdf_writer:
@@ -1587,6 +1651,32 @@ def main(argv=None):
         action="store_true",
         help="Include a map of contributing stations in generated plots.",
     )
+    arg_parser.add_argument(
+        "--remote-host",
+        metavar="HOST",
+        help="CSV mode: QueryServer host; enables remote archive queries.",
+    )
+    arg_parser.add_argument(
+        "--remote-port",
+        type=int,
+        metavar="PORT",
+        help="CSV mode: QueryServer SSH port (required with --remote-host).",
+    )
+    arg_parser.add_argument(
+        "--remote-username",
+        metavar="USER",
+        help="CSV mode: SSH username for public-key authentication.",
+    )
+    arg_parser.add_argument(
+        "--remote-key",
+        metavar="PATH",
+        help="CSV mode: client SSH private key.",
+    )
+    arg_parser.add_argument(
+        "--remote-known-hosts",
+        metavar="PATH",
+        help="CSV mode: trusted known_hosts file (system host keys are also used).",
+    )
 
     args = arg_parser.parse_args(argv)
     if args.radius_deg <= 0:
@@ -1603,6 +1693,21 @@ def main(argv=None):
     if args.csv:
         if not args.pdf_output:
             arg_parser.error("CSV mode requires --pdf-output PDF_PATH")
+        remote_values = (
+            args.remote_host,
+            args.remote_port,
+            args.remote_username,
+            args.remote_key,
+            args.remote_known_hosts,
+        )
+        remote_required_values = remote_values[:4]
+        if any(value is not None for value in remote_values) and not all(
+            value is not None for value in remote_required_values
+        ):
+            arg_parser.error(
+                "Remote CSV queries require --remote-host, --remote-port, "
+                "--remote-username and --remote-key"
+            )
         output_paths = plotQueriesFromCsv(
             args.csv,
             catalog,
@@ -1611,6 +1716,11 @@ def main(argv=None):
             show=args.show,
             pdf_path=args.pdf_output,
             include_station_map=args.include_station_map,
+            host=args.remote_host,
+            port=args.remote_port,
+            username=args.remote_username,
+            key_filename=args.remote_key,
+            known_hosts=args.remote_known_hosts,
         )
         print(
             "Created combined PDF at {}".format(
@@ -1620,6 +1730,17 @@ def main(argv=None):
         return output_paths
     if args.pdf_output:
         arg_parser.error("--pdf-output can only be used with --csv")
+    if any(
+        value is not None
+        for value in (
+            args.remote_host,
+            args.remote_port,
+            args.remote_username,
+            args.remote_key,
+            args.remote_known_hosts,
+        )
+    ):
+        arg_parser.error("Remote connection options can only be used with --csv")
 
     if args.ra is None or args.dec is None or args.n_references is None:
         arg_parser.error(

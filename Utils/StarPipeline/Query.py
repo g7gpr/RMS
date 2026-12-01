@@ -61,6 +61,18 @@ class Query:
         ("dec_obs", np.float32),
     ])
 
+    def __new__(cls, *args, **kwargs):
+        host = kwargs.get("host")
+        port = kwargs.get("port")
+        if host is None and port is None:
+            return super().__new__(cls)
+        if host is None or port is None:
+            raise TypeError("Remote Query construction requires both host and port")
+
+        from Utils.StarPipeline.QueryClient import QueryRemote
+
+        return QueryRemote(*args, **kwargs)
+
     def __init__(
         self,
         ra,
@@ -371,14 +383,98 @@ class Query:
             available, an empty array with ``OBSERVATION_DTYPE`` is returned.
         """
         arrays = []
-        stations = set()
+        star_dir = self.archive_path / star_name
+        if not star_dir.exists():
+            return np.empty(0, dtype=self.OBSERVATION_DTYPE)
 
-        for filename in self._star_files(star_name, stations_list):
-            array = self.loadObservationFile(filename)
-            array = array[self._date_mask(array)]
-            if len(array):
-                arrays.append(array)
-                stations.add(filename.parent.name)
+        station_dirs = sorted(
+            path
+            for path in star_dir.iterdir()
+            if path.is_dir()
+            and not path.name.startswith(".")
+            and (stations_list is None or path.name in stations_list)
+        )
+        for station_dir in station_dirs:
+            compact_root = station_dir / ".compacted"
+            covered_sources = set()
+            if compact_root.exists():
+                for manifest_path in sorted(compact_root.glob("*/manifest.json")):
+                    with manifest_path.open("r", encoding="utf-8") as manifest_file:
+                        manifest = json.load(manifest_file)
+                    if manifest.get("format_version") != 1:
+                        raise ValueError(
+                            f"Unsupported compacted archive format in {manifest_path}"
+                        )
+
+                    source_files = manifest.get("source_files")
+                    chunks = manifest.get("chunks")
+                    if not isinstance(source_files, list) or not isinstance(chunks, list):
+                        raise ValueError(f"Invalid compacted archive manifest: {manifest_path}")
+                    if any(
+                        not isinstance(source_id, str)
+                        or Path(source_id).is_absolute()
+                        or ".." in Path(source_id).parts
+                        or not source_id
+                        for source_id in source_files
+                    ):
+                        raise ValueError(f"Invalid source path in compacted manifest: {manifest_path}")
+                    covered_sources.update(source_files)
+
+                    for chunk in chunks:
+                        if not isinstance(chunk, dict):
+                            raise ValueError(f"Invalid chunk entry in {manifest_path}")
+                        chunk_name = chunk.get("file")
+                        if (
+                            not isinstance(chunk_name, str)
+                            or Path(chunk_name).name != chunk_name
+                            or chunk_name in {".", ".."}
+                            or not chunk_name.endswith(".npz")
+                        ):
+                            raise ValueError(f"Invalid compacted chunk path in {manifest_path}")
+                        chunk_path = manifest_path.parent / chunk_name
+                        with np.load(chunk_path, allow_pickle=False) as compacted:
+                            observations = compacted["observations"]
+                            source_ids = compacted["source_ids"]
+                            session_start_jd = compacted["session_start_jd"]
+                        chunk_sources = chunk.get("source_files")
+                        if (
+                            not isinstance(chunk_sources, list)
+                            or any(not isinstance(source_id, str) for source_id in chunk_sources)
+                            or not set(chunk_sources) <= covered_sources
+                        ):
+                            raise ValueError(f"Invalid chunk source list in {manifest_path}")
+                        if (
+                            source_ids.dtype.kind != "U"
+                            or not set(source_ids.tolist()) <= set(chunk_sources)
+                        ):
+                            raise ValueError(f"Chunk source IDs do not match manifest {manifest_path}")
+                        if observations.dtype != self.OBSERVATION_DTYPE:
+                            raise ValueError(
+                                f"Unexpected observation dtype in compacted chunk {chunk_path}"
+                            )
+                        if (
+                            observations.ndim != 1
+                            or source_ids.ndim != 1
+                            or session_start_jd.ndim != 1
+                            or len(observations) != len(source_ids)
+                            or len(observations) != len(session_start_jd)
+                        ):
+                            raise ValueError(f"Invalid compacted chunk arrays in {chunk_path}")
+                        observations = observations[self._date_mask(observations)]
+                        if len(observations):
+                            arrays.append(observations)
+
+            for filename in sorted(station_dir.rglob("*.npy")):
+                relative_parts = filename.relative_to(station_dir).parts
+                if any(part.startswith(".") for part in relative_parts):
+                    continue
+                source_id = filename.relative_to(station_dir).as_posix()
+                if source_id in covered_sources:
+                    continue
+                observations = self.loadObservationFile(filename)
+                observations = observations[self._date_mask(observations)]
+                if len(observations):
+                    arrays.append(observations)
 
         if not arrays:
             return np.empty(0, dtype=self.OBSERVATION_DTYPE)
