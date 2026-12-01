@@ -260,9 +260,18 @@ class Query:
             OSError: If the file cannot be read.
         """
         filename = Path(filename)
-        station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
-            filename.stem.split("_")
-        )
+        filename_parts = filename.stem.split("_")
+        if len(filename_parts) == 9:
+            schema_version, station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = (
+                filename_parts
+            )
+            if schema_version not in {"000", "001"}:
+                raise ValueError(f"Unsupported observation schema version {schema_version} in {filename}")
+        elif len(filename_parts) == 8:
+            schema_version = "000"
+            station, date_str, time_str, usec_str, cat_mag_str, cat_ra_str, cat_dec_str, scale_str = filename_parts
+        else:
+            raise ValueError(f"Unexpected observation filename format: {filename}")
         session_date = datetime.datetime.strptime(
             f"{date_str}_{time_str}_{usec_str}",
             "%Y%m%d_%H%M%S_%f",
@@ -273,6 +282,11 @@ class Query:
         pixel_scale = int(scale_str) / 1000
 
         data = np.load(filename)
+        expected_dtype = np.dtype(np.int16 if schema_version == "000" else np.int32)
+        if data.dtype != expected_dtype:
+            raise ValueError(
+                f"Schema {schema_version} expects {expected_dtype} data, got {data.dtype} in {filename}"
+            )
         if data.ndim == 1:
             data = data.reshape(1, -1)
         if data.ndim != 2 or data.shape[1] != 11:

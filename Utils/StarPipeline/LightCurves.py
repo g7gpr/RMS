@@ -22,6 +22,7 @@ import tarfile
 
 
 import numpy as np
+from scipy.spatial import cKDTree
 import json
 import RMS.ConfigReader as cr
 import datetime
@@ -372,15 +373,15 @@ def filterCatalogByMagnitude(limiting_mag, ra_array, dec_array, mag_array, x_arr
 
     return ra_array, dec_array, mag_array, x_array, y_array, names_array
 
-def alignPlatePar(arr_obs_mag, dec_array, jd, mag_array, pp, ra_array, x, y):
+def alignPlatePar(arr_obs_level, dec_array, jd, mag_array, pp, ra_array, x, y):
     """Align a platepar using observed and catalog stars.
 
     Build star lists in image and celestial coordinates and
     attempt to refine the platepar pointing solution.
 
     Arguments:
-        arr_obs_mag: [ndarray]
-            Observed stellar magnitudes.
+        arr_obs_level: [ndarray]
+            Observed stellar intensity levels.
 
         dec_array: [ndarray]
             Catalog declinations in degrees.
@@ -409,7 +410,7 @@ def alignPlatePar(arr_obs_mag, dec_array, jd, mag_array, pp, ra_array, x, y):
     """
 
     # Image stars in image coordinates
-    img_stars = np.column_stack([x, y, arr_obs_mag])
+    img_stars = np.column_stack([x, y, arr_obs_level])
 
     # Catalog stars in sky coordinates
     catalog_stars = np.column_stack([ra_array, dec_array, mag_array])
@@ -419,7 +420,7 @@ def alignPlatePar(arr_obs_mag, dec_array, jd, mag_array, pp, ra_array, x, y):
     return res_success
 
 def populateLightCurves(jd, star, light_curves, arr_obs_ra, arr_obs_dec, arr_obs_mag, ra_array, dec_array, mag_array,
-                        names_array, x_array, y_array, observation_index, star_count):
+                        names_array, catalog_tree, observation_index, star_count):
     """Associate an observation with a catalog star and store it.
 
     Find catalog candidates near an observed star, select the
@@ -458,11 +459,8 @@ def populateLightCurves(jd, star, light_curves, arr_obs_ra, arr_obs_dec, arr_obs
         names_array: [ndarray]
             Catalog star identifiers.
 
-        x_array: [ndarray]
-            Catalog X image coordinates.
-
-        y_array: [ndarray]
-            Catalog Y image coordinates.
+        catalog_tree: [cKDTree or None]
+            Spatial index of catalog stars in image coordinates.
 
         observation_index: [int]
             Index of the observed star within the frame.
@@ -484,10 +482,12 @@ def populateLightCurves(jd, star, light_curves, arr_obs_ra, arr_obs_dec, arr_obs
         obs_x, obs_y = star[1], star[0]
         ra_obs, dec_obs, mag_obs = arr_obs_ra[observation_index], arr_obs_dec[observation_index], arr_obs_mag[
             observation_index]
-        img_dist = (x_array - obs_x) ** 2 + (y_array - obs_y) ** 2
 
         # Find the stars within 2 pixels
-        candidates = np.where(img_dist <= 2 ** 2)[0]
+        if catalog_tree is not None and np.isfinite(obs_x) and np.isfinite(obs_y):
+            candidates = np.sort(catalog_tree.query_ball_point([obs_x, obs_y], 2))
+        else:
+            candidates = []
 
         if len(candidates):
 
@@ -561,9 +561,10 @@ def calstarToLightCurves(cat, obs_con, pp, calstar, platepars_all_recalibrated_p
         print("No recalibration file found, discarding session")
         return
 
-    fits_files_to_process_list = getFitsFilesToProcess(calstar, obs_con, pp)
+    fits_files_to_process = set(getFitsFilesToProcess(calstar, obs_con, pp))
 
     recalibrated_platepar_loaded = False
+    frames_since_recalibrated_platepar = 0
 
     # Iterate over the fits files
     for fits_file, star_list in calstar:
@@ -572,7 +573,7 @@ def calstarToLightCurves(cat, obs_con, pp, calstar, platepars_all_recalibrated_p
         if star_count < min_star_count:
             continue
 
-        if fits_file not in fits_files_to_process_list:
+        if fits_file not in fits_files_to_process:
             continue
 
 
@@ -580,11 +581,15 @@ def calstarToLightCurves(cat, obs_con, pp, calstar, platepars_all_recalibrated_p
             if fits_file in pp_recal_json:
 
                 recalibrated_platepar_loaded = True
+                frames_since_recalibrated_platepar = 0
                 pp.loadFromDict(pp_recal_json[fits_file])
 
         # Throw away observations until we have our first recalibrated platepar
         if not recalibrated_platepar_loaded:
             continue
+
+        if fits_file not in pp_recal_json:
+            frames_since_recalibrated_platepar += 1
 
         jd = datetime2JD(getMiddleTimeFF(fits_file, obs_con.fps, dt_obj=True))
 
@@ -594,16 +599,17 @@ def calstarToLightCurves(cat, obs_con, pp, calstar, platepars_all_recalibrated_p
         # Get individual variables from the star list extracted from the calstar file.
         y, x, level, amplitude, fwhm, background, snr, saturated_count = zip(*star_list)
 
+        if frames_since_recalibrated_platepar > 20:
+            if not alignPlatePar(level, dec_array, jd, mag_array, pp, ra_array, x, y):
+                continue
+            frames_since_recalibrated_platepar = 0
+
         # Create a list of julian dates the same shape as the other parameters
         jd_list = [jd] * len(star_list)
         _arr_jd, arr_obs_ra, arr_obs_dec, arr_obs_mag = xyToRaDecPP(jd_list, list(x), list(y), list(level), pp,
                                                                     jd_time=True, measurement=True,
                                                                     precompute_pointing_corr=True,
                                                                     extinction_correction=True)
-
-        # If we could get a successful alignment, then discard only this frame
-        if not alignPlatePar(arr_obs_mag, dec_array, jd, mag_array, pp, ra_array, x, y):
-            continue
 
         # Get a magnitude slightly fainter than the faintest observation
         limiting_mag = np.max(arr_obs_mag) + 0.5
@@ -612,9 +618,15 @@ def calstarToLightCurves(cat, obs_con, pp, calstar, platepars_all_recalibrated_p
                                                                                                  ra_array, dec_array, mag_array,
                                                                                                  x_array, y_array, names_array)
 
+        finite_positions = np.isfinite(x_array) & np.isfinite(y_array)
+        ra_array, dec_array, mag_array, x_array, y_array, names_array = (
+            array[finite_positions] for array in (ra_array, dec_array, mag_array, x_array, y_array, names_array)
+        )
+        catalog_tree = cKDTree(np.column_stack([x_array, y_array])) if len(x_array) else None
+
         for observation_index, star in enumerate(star_list):
             populateLightCurves(jd, star, light_curves, arr_obs_ra, arr_obs_dec, arr_obs_mag, ra_array, dec_array, mag_array,
-                                names_array, x_array, y_array, observation_index, star_count)
+                                names_array, catalog_tree, observation_index, star_count)
 
     return light_curves
 
@@ -734,14 +746,27 @@ def process(sys_con, path_to_job, cat, cache_path):
                         dirname = Path(cache_path) / star_name / obs_con.stationID
                         dirname.mkdir(parents=True, exist_ok=True)
 
-                        filename = dirname / f"{session}_{int(cat_mag * 1e6)}_{int(cat_ra * 1e6)}_{int(cat_dec* 1e6)}_{int(round(pp.F_scale * 1000))}.npy"
-
+                        filename_suffix = (
+                            f"{session}_{int(cat_mag * 1e6)}_{int(cat_ra * 1e6)}_"
+                            f"{int(cat_dec * 1e6)}_{int(round(pp.F_scale * 1000))}.npy"
+                        )
+                        filename = dirname / f"000_{filename_suffix}"
                         success_save = False
                         while not success_save:
 
                             try:
-                                array_to_save = np.array(records, dtype=np.int16)
+                                record_values = np.asarray(records, dtype=np.int64)
+                                int16_limits = np.iinfo(np.int16)
+                                if np.any(record_values < int16_limits.min) or np.any(record_values > int16_limits.max):
+                                    array_to_save = record_values.astype(np.int32)
+                                    schema_version = "001"
+                                else:
+                                    array_to_save = record_values.astype(np.int16)
+                                    schema_version = "000"
+
+                                filename = dirname / f"{schema_version}_{filename_suffix}"
                                 np.save(filename, array_to_save)
+                                success_save = True
                             except Exception as e:
                                 success_save = False
                                 log.info(f"Error saving {filename}: {e} \n - the observations from this session for this star cannot be saved")
@@ -776,8 +801,13 @@ if __name__ == "__main__":
     )
     arg_parser.add_argument(
         "--light-curve-path",
-        default=LIGHT_CURVE_TEMPLATE_PATH,
-        help="Root directory where star/station observation files are written.",
+        "--output-path",
+        dest="light_curve_path",
+        help="Root directory where star/station observation files are written; required with --file-path.",
+    )
+    arg_parser.add_argument(
+        "--file-path",
+        help="Process this minimal archive directly instead of consuming a worker queue.",
     )
     arg_parser.add_argument("--queues-dir", default=QUEUES, help="Worker queue root directory.")
     arg_parser.add_argument(
@@ -787,10 +817,16 @@ if __name__ == "__main__":
     )
 
     cml_args = arg_parser.parse_args()
+    if cml_args.file_path and not cml_args.light_curve_path:
+        arg_parser.error("--output-path is required when using --file-path")
+    if cml_args.light_curve_path is None:
+        cml_args.light_curve_path = LIGHT_CURVE_TEMPLATE_PATH
     config_path = cml_args.config[0] if cml_args.config else os.path.join(os.getcwd(), ".config")
     config_path = os.path.expanduser(config_path)
     cml_args.local_path_template = os.path.expanduser(cml_args.local_path_template)
     cml_args.light_curve_path = os.path.expanduser(cml_args.light_curve_path)
+    if cml_args.file_path:
+        cml_args.file_path = os.path.expanduser(cml_args.file_path)
     cml_args.queues_dir = os.path.expanduser(cml_args.queues_dir)
     cml_args.registrations_dir = os.path.expanduser(cml_args.registrations_dir)
     sys_con = cr.parse(config_path)
@@ -801,6 +837,10 @@ if __name__ == "__main__":
 
     # Get the logger handle
     log = getLogger("rmslogger")
+
+    if cml_args.file_path:
+        process(sys_con, cml_args.file_path, Catalog(sys_con), cml_args.light_curve_path)
+        raise SystemExit(0)
 
     cache_path = os.path.dirname(cml_args.local_path_template)
     os.makedirs(cache_path, exist_ok=True)
