@@ -304,6 +304,8 @@ class Query:
             raise ValueError(
                 f"Schema {schema_version} expects {expected_dtype} data, got {data.dtype} in {filename}"
             )
+        if data.size == 0:
+            return np.empty(0, dtype=Query.OBSERVATION_DTYPE)
         if data.ndim == 1:
             data = data.reshape(1, -1)
         if data.ndim != 2 or data.shape[1] != 11:
