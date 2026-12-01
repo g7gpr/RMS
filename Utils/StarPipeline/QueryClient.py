@@ -278,6 +278,7 @@ class QueryRemote(QueryClient):
         "ensemble_mean",
         "ensemble_median",
         "single_reference",
+        "least_squares",
     )
 
     def __init__(

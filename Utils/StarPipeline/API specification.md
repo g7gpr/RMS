@@ -216,6 +216,7 @@ Supported methods are:
 | `single_reference` | Target residual minus one reference residual. Requires exactly one selected reference; returns `(jd, differential)`. |
 | `ensemble_mean` | Target residual minus the mean selected-reference residual. Returns `(jd, differential, reference_mean, reference_scatter, reference_count)`. |
 | `ensemble_median` | Target residual minus the median selected-reference residual. Returns the same five arrays as `ensemble_mean`; `reference_mean` remains the arithmetic mean for diagnostics. |
+| `least_squares` | Per frame, linearly maps the observed magnitudes of at least two selected reference stars to their catalogue magnitudes, then returns the mapped target magnitude minus its catalogue magnitude as `(jd, differential)`. Frames without two distinct reference observed magnitudes are omitted. |
 
 Ensemble results include a frame when at least one selected reference is
 present, provided references have been selected. With no selected references,
