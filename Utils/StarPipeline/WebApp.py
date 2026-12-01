@@ -82,14 +82,11 @@ _HTML = """<!doctype html>
   <h1>StarPipeline Photometry Query</h1>
   <p>Select a star from the drop box below, or enter coordinates in decimal degrees.</p>
   <p>Catalogue matches within 0.1° are listed brightest first.</p>
-  <form id="variable-star-form">
-    <label>Known variable star
-      <select id="variable-star-select">
-        <option value="">Loading variable stars…</option>
-      </select>
-    </label>
-    <button id="load-variable-star" type="submit">Find selected star</button>
-  </form>
+  <label>Known variable star
+    <select id="variable-star-select">
+      <option value="">Loading variable stars…</option>
+    </select>
+  </label>
   <form id="coordinates-form">
     <label>RA (decimal degrees) <input name="ra" type="number" step="any" min="0" max="360" required></label>
     <label>Dec (decimal degrees) <input name="dec" type="number" step="any" min="-90" max="90" required></label>
@@ -281,38 +278,13 @@ async function loadVariableStars() {
   }
 }
 
-$('variable-star-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  try {
-    const selectedIndex = $('variable-star-select').value;
-    const star = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
-    if (!star) throw new Error('Select a known variable star or enter coordinates first.');
-    $('period').value = String(star.period_days);
-    await findTargetCandidates(star.ra, star.dec, true);
-  } catch (error) { showError(error); }
-});
-
 $('variable-star-select').addEventListener('change', (event) => {
   const selectedIndex = event.currentTarget.value;
   const star = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
   if (!star) return;
   $('coordinates-form').elements.namedItem('ra').value = String(star.ra);
   $('coordinates-form').elements.namedItem('dec').value = String(star.dec);
-});
-
-$('variable-star-select').addEventListener('mousedown', (event) => {
-  event.currentTarget.dataset.valueOnMouseDown = event.currentTarget.value;
-});
-
-$('variable-star-select').addEventListener('mouseup', (event) => {
-  const select = event.currentTarget;
-  const valueOnMouseDown = select.dataset.valueOnMouseDown;
-  setTimeout(() => {
-    if (valueOnMouseDown !== undefined && select.value !== valueOnMouseDown) {
-      $('variable-star-form').requestSubmit();
-    }
-    delete select.dataset.valueOnMouseDown;
-  }, 0);
+  $('period').value = String(star.period_days);
 });
 
 loadVariableStars().catch(showError);
@@ -321,7 +293,12 @@ $('coordinates-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
     const data = new FormData(event.currentTarget);
-    await findTargetCandidates(Number(data.get('ra')), Number(data.get('dec')));
+    const ra = Number(data.get('ra'));
+    const dec = Number(data.get('dec'));
+    const selectedIndex = $('variable-star-select').value;
+    const selectedStar = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
+    const preferNearest = selectedStar?.ra === ra && selectedStar?.dec === dec;
+    await findTargetCandidates(ra, dec, preferNearest);
   } catch (error) { showError(error); }
 });
 
