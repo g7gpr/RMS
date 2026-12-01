@@ -28,6 +28,7 @@ import shutil
 import tarfile
 import tempfile
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -200,7 +201,7 @@ async function findTargetCandidates(ra, dec, preferNearest = false) {
   setStatus('Searching catalogue…');
   const result = await postJson('/api/candidates', {ra, dec});
   if (requestId !== targetRequestId) return;
-  targetCandidates = result.candidates;
+  targetCandidates = [...result.candidates].sort((a, b) => a.mag - b.mag);
   if (!targetCandidates.length) throw new Error('No catalogue stars found within 0.1°.');
   $('target-select').replaceChildren();
   targetCandidates.forEach((star, index) => {
@@ -374,7 +375,7 @@ $('run-query').addEventListener('click', async () => {
             `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
             `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins}`;
           $('results').hidden = false;
-          setStatus('Query complete.');
+          setStatus(`Query complete in ${status.duration_seconds.toFixed(1)} seconds.`);
         }
       } catch (error) {
         if (activeQueryId === job.id) {
@@ -819,6 +820,7 @@ def _run_query(
     """Generate the plot for one background job and update its status."""
     with jobs_lock:
         jobs[job_id]["status"] = "running"
+    started_at = time.perf_counter()
     figure = None
     try:
         with _PLOT_LOCK:
@@ -835,6 +837,7 @@ def _run_query(
         _write_query_archive(query, data_path)
         with jobs_lock:
             jobs[job_id]["status"] = "complete"
+            jobs[job_id]["duration_seconds"] = time.perf_counter() - started_at
     except Exception as error:
         with _PLOT_LOCK:
             if figure is not None:
@@ -842,6 +845,7 @@ def _run_query(
         with jobs_lock:
             jobs[job_id]["status"] = "failed"
             jobs[job_id]["error"] = str(error)
+            jobs[job_id]["duration_seconds"] = time.perf_counter() - started_at
 
 
 def _write_query_archive(query, archive_path):
