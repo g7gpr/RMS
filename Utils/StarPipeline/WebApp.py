@@ -114,6 +114,15 @@ _HTML = """<!doctype html>
       <button id="add-reference" type="button" hidden>Add selected reference</button>
     </fieldset>
     <div id="custom-references" class="star-list"></div>
+    <label>Differential method
+      <select id="differential-method">
+        <option value="">Automatic (single reference or ensemble mean)</option>
+        <option value="ensemble_mean">Ensemble mean</option>
+        <option value="ensemble_median">Ensemble median</option>
+        <option value="single_reference">Single reference</option>
+        <option value="least_squares">Least squares</option>
+      </select>
+    </label>
     <label>Period (days) <input id="period" type="number" step="any" min="0" required></label>
     <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
@@ -229,9 +238,6 @@ async function findTargetCandidates(ra, dec, preferNearest = false) {
   $('target-select').value = String(defaultIndex);
   $('target-section').hidden = false;
   await loadSelectedTargetReferences(requestId);
-  if (requestId === targetRequestId) {
-    setStatus(`Found ${targetCandidates.length} catalogue star(s), ordered by magnitude.`);
-  }
 }
 
 async function loadSelectedTargetReferences(requestId) {
@@ -355,6 +361,7 @@ $('run-query').addEventListener('click', async () => {
     const job = await postJson('/api/query', {
       target,
       references,
+      method: $('differential-method').value,
       period_days: period,
       phase_bins: bins,
       include_station_map: $('include-station-map').checked,
@@ -758,6 +765,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     raw_phase_bins = data.get("phase_bins")
                     phase_bins = int(raw_phase_bins)
                     references = data.get("references")
+                    requested_method = data.get("method", "")
                     include_station_map = data.get("include_station_map", False)
                     include_data_archive = data.get("include_data_archive", False)
                     plot_all_raw_data = data.get("plot_all_raw_data", False)
@@ -781,6 +789,8 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         raise ValueError("Phase bins must be from 1 to 2000")
                     if not isinstance(references, list) or not references:
                         raise ValueError("At least one reference star must be selected")
+                    if not isinstance(requested_method, str):
+                        raise ValueError("Differential method must be a string")
 
                     selected_references = []
                     for submitted_reference in references:
@@ -802,11 +812,28 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     query.applyReferenceStars(
                         [reference["name"] for reference in selected_references]
                     )
-                    method = (
-                        "single_reference"
-                        if len(selected_references) == 1
-                        else "ensemble_mean"
-                    )
+                    if requested_method:
+                        if requested_method not in Query._DIFFERENTIAL_METHODS:
+                            raise ValueError(
+                                "Unsupported differential method {!r}".format(
+                                    requested_method
+                                )
+                            )
+                        method = requested_method
+                    else:
+                        method = (
+                            "single_reference"
+                            if len(selected_references) == 1
+                            else "ensemble_mean"
+                        )
+                    if method == "single_reference" and len(selected_references) != 1:
+                        raise ValueError(
+                            "single_reference requires exactly one reference star"
+                        )
+                    if method == "least_squares" and len(selected_references) < 2:
+                        raise ValueError(
+                            "least_squares requires at least two reference stars"
+                        )
                     job_id = uuid.uuid4().hex
                     plot_path = output_dir / "{}.png".format(job_id)
                     data_path = (
