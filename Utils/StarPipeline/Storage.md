@@ -130,12 +130,14 @@ integer fields:
 
 Divide the fields by their respective scales to recover Julian date and
 magnitude. Separate observations are retained even if their encoded
-`(jd, magnitude)` values are identical. Each run rebuilds the output from the
-authoritative source files and atomically replaces each per-star file, so
-periodic runs include newly arrived observations without duplicating previous
-runs. A per-star lock serializes concurrent output writes. The command accepts
-`--archive-root` and `--output-dir`; by default the output directory is a
-sibling named `unfolded`.
+`(jd, magnitude)` values are identical. Each run first indexes source paths by
+station and session, then processes one star's sessions and atomically writes
+that star's complete output before moving to the next star. It does not stage
+all stars' calibrated data before writing. Outputs are rebuilt from the
+authoritative source files, so periodic runs include newly arrived observations
+without duplicating previous runs. A per-star lock serializes concurrent output
+writes. The command accepts `--archive-root` and `--output-dir`; by default the
+output directory is a sibling named `unfolded`.
 
 `Utils.StarPipeline.LightCurveAnalytics` groups observations by their stored
 JD-second and averages magnitudes within each time bin before ranking stars

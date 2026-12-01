@@ -7,15 +7,17 @@ contain integer Julian-date seconds and magnitudes in units of 1e-4 mag.
 import argparse
 import datetime
 import fcntl
-import hashlib
 import os
-import tqdm
 import tempfile
-
 from pathlib import Path
 
-
 import numpy as np
+
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(iterable, **kwargs):
+        return iterable
 
 
 _DEFAULT_ARCHIVE_ROOT = Path("/archive/lightcurves/data/stars/star")
@@ -82,9 +84,6 @@ def _calibrate_frame(frame):
 def _write_observations(filename, observations):
     """Atomically replace a star's output with its complete encoded series."""
     observations = np.asarray(observations, dtype=_OUTPUT_DTYPE)
-    if not len(observations):
-        return 0
-
     filename = Path(filename)
     filename.parent.mkdir(parents=True, exist_ok=True)
     lock_path = filename.with_suffix(filename.suffix + ".lock")
@@ -110,7 +109,7 @@ def _write_observations(filename, observations):
     return len(observations)
 
 
-def _process_session(session_files):
+def _process_star_session(target_name, session_files):
     from Utils.StarPipeline.Query import Query
 
     frames = {}
@@ -125,15 +124,13 @@ def _process_session(session_files):
 
     rows_by_star = {}
     for jd, frame in frames.items():
-        for star_name, magnitude in _calibrate_frame(frame).items():
-            rows_by_star.setdefault(star_name, []).append(
+        magnitude = _calibrate_frame(frame).get(target_name)
+        if magnitude is not None:
+            rows_by_star.setdefault(target_name, []).append(
                 _encode_observation(jd, magnitude)
             )
 
-    return {
-        star_name: np.asarray(rows, dtype=_OUTPUT_DTYPE)
-        for star_name, rows in rows_by_star.items()
-    }
+    return np.asarray(rows_by_star.get(target_name, []), dtype=_OUTPUT_DTYPE)
 
 
 def processArchive(archive_root, output_dir=None):
@@ -154,13 +151,14 @@ def processArchive(archive_root, output_dir=None):
         raise ValueError("Output directory must be outside the observation archive")
 
     sessions = {}
+    sessions_by_star = {}
     star_dirs = sorted(
         path
         for path in archive_root.iterdir()
         if path.is_dir() and not path.name.startswith(".")
     )
     print("Stage 1 of 3: Grouping observations by station and session")
-    for star_dir in tqdm.tqdm(star_dirs):
+    for star_dir in tqdm(star_dirs, desc="Indexing stars"):
         station_dirs = sorted(
             path
             for path in star_dir.iterdir()
@@ -177,42 +175,31 @@ def processArchive(archive_root, output_dir=None):
                 sessions.setdefault((station_dir.name, session), []).append(
                     (star_dir.name, filename)
                 )
+                sessions_by_star.setdefault(star_dir.name, []).append(
+                    (station_dir.name, session, filename)
+                )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    staged_counts = {}
-    staged_paths = {}
-    with tempfile.TemporaryDirectory(
-        prefix=".unfolded-build-",
-        dir=output_dir,
-    ) as staging_dir:
-        print("Stage 2 of 3: Calibrating and staging per-star observations")
-        for (_, session), session_files in tqdm.tqdm(sorted(sessions.items())):
+    total_observations = 0
+    print("Stage 2 of 2: Calibrating and writing each star")
+    for star_dir in tqdm(star_dirs, desc="Processing stars"):
+        rows = []
+        star_sessions = sorted(sessions_by_star.get(star_dir.name, []))
+        for station, session, _ in star_sessions:
             datetime.datetime.strptime(
                 "_".join(session),
                 "%Y%m%d_%H%M%S_%f",
             )
-            for star_name, observations in _process_session(session_files).items():
-                staged_path = staged_paths.get(star_name)
-                if staged_path is None:
-                    safe_name = hashlib.sha256(star_name.encode("utf-8")).hexdigest()
-                    staged_path = Path(staging_dir) / f"{safe_name}.bin"
-                    staged_paths[star_name] = staged_path
-                    staged_counts[star_name] = 0
-                with staged_path.open("ab") as staged_file:
-                    observations.tofile(staged_file)
-                staged_counts[star_name] += len(observations)
+            session_files = sessions[(station, session)]
+            observations = _process_star_session(star_dir.name, session_files)
+            if len(observations):
+                rows.append(observations)
 
-        total_observations = 0
-        print("Stage 3 of 3: Writing unfolded observations")
-        for star_name, count in tqdm.tqdm(staged_counts.items()):
-            observations = np.fromfile(staged_paths[star_name], dtype=_OUTPUT_DTYPE)
-            if len(observations) != count:
-                raise IOError(
-                    f"Staged observation count mismatch for {star_name}: "
-                    f"expected {count}, read {len(observations)}"
-                )
-            output_path = output_dir / star_name / "unfolded.npy"
-            total_observations += _write_observations(output_path, observations)
+        observations = (
+            np.concatenate(rows) if rows else np.empty(0, dtype=_OUTPUT_DTYPE)
+        )
+        output_path = output_dir / star_dir.name / "unfolded.npy"
+        total_observations += _write_observations(output_path, observations)
     return total_observations
 
 
