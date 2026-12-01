@@ -67,9 +67,20 @@ def _hemisphere_line_coordinates(line, north):
     return _hemisphere_coordinates(ras, decs)
 
 
-def _brightest_star_indices(magnitudes, limit=100):
+def _brightest_star_indices(magnitudes, limit):
     """Return indices of the lowest-magnitude stars, in brightness order."""
     return np.argsort(magnitudes, kind="stable")[:limit]
+
+
+def _positive_int(value):
+    """Parse a positive integer argument."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
 
 
 def _catalog_metadata(filename):
@@ -147,17 +158,21 @@ def plotStarCatalog(
     output_path,
     dpi=200,
     constellation_lines_path=_DEFAULT_CONSTELLATION_LINES,
+    star_count=100,
 ):
-    """Save circular hemisphere maps of the 100 brightest stars and constellation lines."""
+    """Save circular hemisphere maps of the brightest stars and constellation lines."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
+
+    if isinstance(star_count, bool) or not isinstance(star_count, int) or star_count < 1:
+        raise ValueError("star_count must be a positive integer")
 
     ras, decs, magnitudes = readStarCatalog(archive_root)
     if not len(ras):
         raise ValueError(f"No valid observation files found under {archive_root}")
     constellation_lines = _read_constellation_lines(constellation_lines_path)
 
-    brightest = _brightest_star_indices(magnitudes)
+    brightest = _brightest_star_indices(magnitudes, star_count)
     ras = ras[brightest]
     decs = decs[brightest]
     magnitudes = magnitudes[brightest]
@@ -281,6 +296,12 @@ def main(argv=None):
         default=200,
         help="Output resolution in dots per inch",
     )
+    parser.add_argument(
+        "--star-count",
+        type=_positive_int,
+        default=100,
+        help="Number of brightest stars to plot (default: 100)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     plotStarCatalog(
@@ -288,6 +309,7 @@ def main(argv=None):
         args.output,
         dpi=args.dpi,
         constellation_lines_path=args.constellation_lines,
+        star_count=args.star_count,
     )
 
 
