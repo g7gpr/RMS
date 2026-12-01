@@ -217,6 +217,22 @@ present, provided references have been selected. With no selected references,
 produces no data from the query's target-only frame set. Results are ordered by
 Julian date. Empty results are returned as empty arrays.
 
+### Query timing profile
+
+After reference selection or a light-curve query, `query.timeProfile()` returns
+a dictionary describing the most recent operation. Existing query result
+signatures are unchanged. Timings include archive reads (with per-star
+breakdown), frame assembly, and the total differential-query duration; counts
+include loaded observations, raw files, compacted chunks, and assembled frames.
+Timing stages may be nested, so their durations should not be added together.
+
+```python
+jd, differential, *_ = query.differentialLightCurve(method="ensemble_mean")
+profile = query.timeProfile()
+print(profile["timings"])
+print(profile["archive_read_by_star"])
+```
+
 ## Metadata
 
 ```python

@@ -124,7 +124,10 @@ _HTML = """<!doctype html>
     <h2>Query plot</h2>
     <div id="metadata"></div>
     <img id="plot" alt="Photometry query plot">
-    <p><a id="data-download" hidden download>Download query data (.tar.bz2)</a></p>
+    <p>
+      <a id="data-download" hidden download>Download query data (.tar.bz2)</a>
+      <a id="profile-download" hidden download>Download query time profile (.json)</a>
+    </p>
   </section>
 
 <script>
@@ -146,6 +149,7 @@ function invalidateActiveQuery() {
   activeQueryId = null;
   $('results').hidden = true;
   $('data-download').hidden = true;
+  $('profile-download').hidden = true;
 }
 
 function showError(error) {
@@ -371,6 +375,8 @@ $('run-query').addEventListener('click', async () => {
           $('plot').src = `/plots/${encodeURIComponent(job.id)}.png`;
           $('data-download').href = `/data/${encodeURIComponent(job.id)}.tar.bz2`;
           $('data-download').hidden = false;
+          $('profile-download').href = `/profiles/${encodeURIComponent(job.id)}.json`;
+          $('profile-download').hidden = false;
           $('metadata').textContent =
             `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
             `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins}`;
@@ -591,6 +597,34 @@ def create_handler(catalog, archive_path, output_dir, username, password):
             if not self._require_authentication():
                 return
             parsed_path = urlparse(self.path)
+
+            if parsed_path.path.startswith("/profiles/") and parsed_path.path.endswith(".json"):
+                job_id = unquote(parsed_path.path[len("/profiles/"):-len(".json")])
+                with jobs_lock:
+                    job = jobs.get(job_id)
+                    profile_path = job.get("profile_path") if job else None
+                    is_complete = job and job["status"] == "complete"
+                if not is_complete or profile_path is None:
+                    self._send_json(404, {"error": "Query time profile is not available"})
+                    return
+                try:
+                    body = Path(profile_path).read_bytes()
+                except OSError:
+                    self._send_json(404, {"error": "Query time profile is no longer available"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="{}"'.format(
+                        Path(profile_path).name.replace('"', "")
+                    ),
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if parsed_path.path == "/":
                 body = _HTML.encode("utf-8")
                 self.send_response(200)
@@ -622,6 +656,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                 else:
                     job.pop("plot_path", None)
                     job.pop("data_path", None)
+                    job.pop("profile_path", None)
                     self._send_json(200, job)
                 return
 
@@ -757,6 +792,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     job_id = uuid.uuid4().hex
                     plot_path = output_dir / "{}.png".format(job_id)
                     data_path = output_dir / "{}.tar.bz2".format(job_id)
+                    profile_path = output_dir / "{}_time_profile.json".format(job_id)
                     job = {
                         "id": job_id,
                         "status": "queued",
@@ -768,6 +804,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         "include_station_map": include_station_map,
                         "plot_path": str(plot_path),
                         "data_path": str(data_path),
+                        "profile_path": str(profile_path),
                         "error": None,
                     }
                     with jobs_lock:
@@ -783,6 +820,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                             include_station_map,
                             plot_path,
                             data_path,
+                            profile_path,
                             jobs,
                             jobs_lock,
                         ),
@@ -814,6 +852,7 @@ def _run_query(
     include_station_map,
     plot_path,
     data_path,
+    profile_path,
     jobs,
     jobs_lock,
 ):
@@ -821,8 +860,10 @@ def _run_query(
     with jobs_lock:
         jobs[job_id]["status"] = "running"
     started_at = time.perf_counter()
+    stage_timings = {}
     figure = None
     try:
+        plot_started = time.perf_counter()
         with _PLOT_LOCK:
             figure = plotQueryLayout(
                 query,
@@ -834,7 +875,24 @@ def _run_query(
                 output_filename=plot_path.name,
             )
             plt.close(figure)
+        stage_timings["plot_generation_seconds"] = time.perf_counter() - plot_started
+        archive_started = time.perf_counter()
         _write_query_archive(query, data_path)
+        stage_timings["data_archive_seconds"] = time.perf_counter() - archive_started
+        stage_timings["worker_seconds"] = time.perf_counter() - started_at
+        _write_query_profile(
+            query,
+            profile_path,
+            {
+                "job_id": job_id,
+                "target_name": query.target_name,
+                "reference_names": query.reference_names,
+                "method": method,
+                "period_days": period_days,
+                "phase_bins": phase_bins,
+                "timings": stage_timings,
+            },
+        )
         with jobs_lock:
             jobs[job_id]["status"] = "complete"
             jobs[job_id]["duration_seconds"] = time.perf_counter() - started_at
@@ -846,6 +904,40 @@ def _run_query(
             jobs[job_id]["status"] = "failed"
             jobs[job_id]["error"] = str(error)
             jobs[job_id]["duration_seconds"] = time.perf_counter() - started_at
+
+
+def _write_query_profile(query, profile_path, job_metadata):
+    """Atomically save query operation profiles and web-job stage timings."""
+    profile_path = Path(profile_path)
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=profile_path.parent,
+            prefix=".query_profile.",
+            suffix=".tmp",
+            delete=False,
+        ) as profile_file:
+            temporary_path = Path(profile_file.name)
+            json.dump(
+                {
+                    "format_version": 1,
+                    "job": job_metadata,
+                    "query_profile": query.timeProfile(),
+                },
+                profile_file,
+                indent=2,
+                allow_nan=False,
+            )
+            profile_file.write("\n")
+            profile_file.flush()
+            os.fsync(profile_file.fileno())
+        os.replace(temporary_path, profile_path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
 
 
 def _write_query_archive(query, archive_path):

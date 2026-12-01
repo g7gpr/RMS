@@ -19,6 +19,9 @@ import numpy as np
 import datetime
 import json
 import tarfile
+import copy
+import time
+from functools import wraps
 
 import RMS.ConfigReader as cr
 
@@ -26,6 +29,31 @@ from pathlib import Path
 from RMS.Astrometry.Conversions import datetime2JD
 from Utils.StarPipeline.LightCurves import decodeOffsetGnomonic, LIGHT_CURVE_TEMPLATE_PATH
 from RMS.Formats.StarCatalogQueries import Catalog
+
+
+def _profiled_query_method(method):
+    """Profile an outermost public query call without resetting nested stages."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        depth = getattr(self, "_profile_depth", 0)
+        outermost = depth == 0
+        started = self._start_profile(method.__name__) if outermost else None
+        self._profile_depth = depth + 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._profile_depth -= 1
+            if outermost:
+                elapsed = time.perf_counter() - started
+                self._record_profile_time("operation_seconds", elapsed)
+                if method.__name__ == "differentialLightCurve":
+                    self._record_profile_time("differential_query_seconds", elapsed)
+                self._finish_profile(started)
+                self.__dict__.setdefault("_profile_history", []).append(
+                    copy.deepcopy(self.time_profile)
+                )
+
+    return wrapper
 
 
 class Query:
@@ -111,6 +139,14 @@ class Query:
         """
         self.ra = float(ra)
         self.dec = float(dec)
+        self.time_profile = {
+            "operation": "initialize",
+            "timings": {},
+            "counts": {},
+        }
+        self._profile_history = []
+        self._profile_depth = 0
+        initialization_started = time.perf_counter()
         self.earliest_jd = earliest_jd
         self.latest_jd = latest_jd
         self.archive_path = Path(
@@ -121,11 +157,16 @@ class Query:
             if float(earliest_jd) > float(latest_jd):
                 raise ValueError("earliest_jd must not be greater than latest_jd")
 
+        catalog_started = time.perf_counter()
         self.catalog = catalog
         if self.catalog is None:
             if config is None:
                 config = cr.parse(os.path.join(os.getcwd(), ".config"))
             self.catalog = Catalog(config)
+        self._record_profile_time(
+            "catalog_setup_seconds",
+            time.perf_counter() - catalog_started,
+        )
 
         self.target_name = None
         self._requested_target_name = target_name
@@ -134,8 +175,50 @@ class Query:
         self.target_mag = None
         self.reference_names = []
 
+        target_started = time.perf_counter()
         self._resolve_target()
+        self._record_profile_time(
+            "target_resolution_seconds",
+            time.perf_counter() - target_started,
+        )
         self._frame_dict = None
+        self._finish_profile(initialization_started)
+        self._profile_history.append(copy.deepcopy(self.time_profile))
+
+    def _record_profile_time(self, name, seconds):
+        if not hasattr(self, "time_profile"):
+            self.time_profile = {"operation": "query", "timings": {}, "counts": {}}
+        timings = self.time_profile.setdefault("timings", {})
+        timings[name] = timings.get(name, 0.0) + float(seconds)
+
+    def _record_profile_count(self, name, count=1):
+        if not hasattr(self, "time_profile"):
+            self.time_profile = {"operation": "query", "timings": {}, "counts": {}}
+        counts = self.time_profile.setdefault("counts", {})
+        counts[name] = counts.get(name, 0) + int(count)
+
+    def _start_profile(self, operation):
+        self.time_profile = {
+            "operation": operation,
+            "timings": {},
+            "counts": {},
+        }
+        return time.perf_counter()
+
+    def _finish_profile(self, started):
+        self.time_profile.setdefault("timings", {})["total_seconds"] = (
+            time.perf_counter() - started
+        )
+
+    def timeProfile(self):
+        """Return the latest operation profile and this query's profile history."""
+        profile = copy.deepcopy(getattr(
+            self,
+            "time_profile",
+            {"operation": None, "timings": {}, "counts": {}},
+        ))
+        profile["operations"] = copy.deepcopy(getattr(self, "_profile_history", []))
+        return profile
 
     def _resolve_target(self):
         """Resolve the requested coordinates to a catalogue object.
@@ -210,6 +293,7 @@ class Query:
         self.target_dec = float(dec)
         self.target_mag = float(mag)
 
+    @_profiled_query_method
     def setDateRange(self, earliest_jd=None, latest_jd=None):
         """Set inclusive Julian-date limits and invalidate cached frame data.
 
@@ -371,6 +455,24 @@ class Query:
         return sorted(files)
 
     def _get_observations(self, star_name, stations_list=None):
+        started = time.perf_counter()
+        observations = self._load_observations(star_name, stations_list)
+        elapsed = time.perf_counter() - started
+        self._record_profile_time("archive_read_seconds", elapsed)
+        self._record_profile_count("archive_read_calls")
+        self._record_profile_count("observations_loaded", len(observations))
+
+        per_star = self.time_profile.setdefault("archive_read_by_star", {})
+        star_profile = per_star.setdefault(
+            star_name,
+            {"seconds": 0.0, "calls": 0, "observations": 0},
+        )
+        star_profile["seconds"] += elapsed
+        star_profile["calls"] += 1
+        star_profile["observations"] += len(observations)
+        return observations
+
+    def _load_observations(self, star_name, stations_list=None):
         """Load and date-filter all available observations for a star.
 
         Arguments:
@@ -439,6 +541,7 @@ class Query:
                         observations = compacted["observations"]
                         source_ids = compacted["source_ids"]
                         session_start_jd = compacted["session_start_jd"]
+                    self._record_profile_count("compacted_chunks_loaded")
                     chunk_sources = chunk.get("source_files")
                     if (
                         not isinstance(chunk_sources, list)
@@ -464,7 +567,7 @@ class Query:
                     ):
                         raise ValueError(f"Invalid compacted chunk arrays in {chunk_path}")
                     if stations_list is not None:
-                        station_mask = np.isin(observations["station"], stations_list)
+                        station_mask = np.isin(observations["station"], list(stations_list))
                         observations = observations[station_mask]
                     observations = observations[self._date_mask(observations)]
                     if len(observations):
@@ -479,6 +582,7 @@ class Query:
                 if source_id in covered_sources:
                     continue
                 observations = self.loadObservationFile(filename)
+                self._record_profile_count("raw_files_loaded")
                 observations = observations[self._date_mask(observations)]
                 if len(observations):
                     arrays.append(observations)
@@ -488,7 +592,22 @@ class Query:
 
         return np.concatenate(arrays)
 
+    @_profiled_query_method
     def _build_frame_dict(self):
+        started = time.perf_counter()
+        cached = self._frame_dict is not None
+        frame_dict = self._build_frame_dict_data()
+        self._record_profile_time(
+            "frame_assembly_seconds",
+            time.perf_counter() - started,
+        )
+        self._record_profile_count(
+            "frame_assembly_cache_hits" if cached else "frame_assembly_builds"
+        )
+        self._record_profile_count("frames_assembled", len(frame_dict))
+        return frame_dict
+
+    def _build_frame_dict_data(self):
         """Build or return the cached observations grouped by frame and station.
 
         Frames are grouped by Julian date, then station, with each star's
@@ -543,6 +662,7 @@ class Query:
         self._frame_dict = frame_dict
         return frame_dict
 
+    @_profiled_query_method
     def selectReferenceStars(
         self,
         max_mag_difference=1.0,
@@ -591,6 +711,7 @@ class Query:
             if n_references <= 0:
                 raise ValueError("n_references must be greater than zero")
 
+        selection_started = time.perf_counter()
         result = self.catalog.queryRaDec(
             self.target_ra,
             self.target_dec,
@@ -614,6 +735,11 @@ class Query:
 
         self.reference_names = [name for name, _ in candidates]
         self._frame_dict = None
+        self._record_profile_time(
+            "reference_selection_seconds",
+            time.perf_counter() - selection_started,
+        )
+        self._record_profile_count("reference_stars_selected", len(self.reference_names))
         return self.reference_names
 
     @staticmethod
@@ -664,6 +790,7 @@ class Query:
         chosen.reverse()
         return [candidates[index] for index in chosen]
 
+    @_profiled_query_method
     def applyReferenceStars(self, reference_names):
         """Set the catalogue names of comparison stars used by this query.
 
@@ -683,6 +810,7 @@ class Query:
         self._frame_dict = None
         return names
 
+    @_profiled_query_method
     def rawLightCurve(self):
         """Return the target's date-filtered observations ordered by time.
 
@@ -699,6 +827,7 @@ class Query:
         order = np.argsort(observations["jd"])
         return observations[order]
 
+    @_profiled_query_method
     def referenceLightCurves(self):
         """Return date-filtered observations for each selected reference star.
 
@@ -718,6 +847,7 @@ class Query:
                 reference_curves[star_name] = observations[order]
         return reference_curves
 
+    @_profiled_query_method
     def usedReferenceLightCurves(self):
         """Return selected references only at frames used with the target.
 
@@ -760,6 +890,7 @@ class Query:
                 reference_curves[name] = observations[order]
         return reference_curves
 
+    @_profiled_query_method
     def metadata(self):
         """Summarize target observations and query parameters.
 
@@ -800,7 +931,16 @@ class Query:
         })
         return metadata
 
+    @_profiled_query_method
     def differentialLightCurve(self, method="ensemble_mean"):
+        """Calculate a differential light curve and record its execution profile.
+
+        Retrieve the latest profile with :meth:`timeProfile`; the existing
+        differential result tuple remains unchanged.
+        """
+        return self._differential_light_curve(method)
+
+    def _differential_light_curve(self, method="ensemble_mean"):
         """Calculate target photometry relative to the selected references.
 
         Keyword arguments:
@@ -825,6 +965,8 @@ class Query:
                 )
             )
 
+        frame_dict = self._build_frame_dict()
+        calculation_started = time.perf_counter()
         if method == "single_reference":
             if len(self.reference_names) != 1:
                 raise ValueError(
@@ -834,7 +976,7 @@ class Query:
             reference_name = self.reference_names[0]
             jd_list = []
             differential_list = []
-            for jd, stations in self._build_frame_dict().items():
+            for jd, stations in frame_dict.items():
                 for frame in stations.values():
                     if self.target_name not in frame or reference_name not in frame:
                         continue
@@ -851,7 +993,7 @@ class Query:
             reference_mean_list = []
             reference_std_list = []
             reference_count_list = []
-            for jd, stations in self._build_frame_dict().items():
+            for jd, stations in frame_dict.items():
                 for frame in stations.values():
                     if self.target_name not in frame:
                         continue
@@ -874,28 +1016,43 @@ class Query:
 
             if jd_list:
                 order = np.argsort(jd_list)
-                return (
+                result = (
                     np.asarray(jd_list)[order],
                     np.asarray(differential_list)[order],
                     np.asarray(reference_mean_list)[order],
                     np.asarray(reference_std_list)[order],
                     np.asarray(reference_count_list)[order],
                 )
-            return (
-                np.array([]),
-                np.array([]),
-                np.array([]),
-                np.array([]),
-                np.array([], dtype=int),
+            else:
+                result = (
+                    np.array([]),
+                    np.array([]),
+                    np.array([]),
+                    np.array([]),
+                    np.array([], dtype=int),
+                )
+            self._record_profile_time(
+                "differential_calculation_seconds",
+                time.perf_counter() - calculation_started,
             )
+            return result
 
         else:
-            return self.differentialEnsemble(
-                self._build_frame_dict(),
+            result = self.differentialEnsemble(
+                frame_dict,
                 self.target_name,
                 min_references=1 if self.reference_names else 3,
             )
+            self._record_profile_time(
+                "differential_calculation_seconds",
+                time.perf_counter() - calculation_started,
+            )
+            return result
 
+        self._record_profile_time(
+            "differential_calculation_seconds",
+            time.perf_counter() - calculation_started,
+        )
         if jd_list:
             order = np.argsort(jd_list)
             jd_array = np.asarray(jd_list)[order]
@@ -903,6 +1060,7 @@ class Query:
             return jd_array, differential_array
         return np.array([]), np.array([])
 
+    @_profiled_query_method
     def phaseFold(self, period_days, epoch=None):
         """Phase-fold the target's raw light curve.
 
@@ -953,6 +1111,7 @@ class Query:
             raise RuntimeError("No observations available to phase fold")
         return self._phase_fold_data(jd, magnitude, period_days, epoch)
 
+    @_profiled_query_method
     def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None):
         """Phase-fold the differential light curve.
 

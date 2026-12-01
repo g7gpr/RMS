@@ -209,6 +209,9 @@ class QueryClient:
     def differentialLightCurve(self, method="ensemble_mean"):
         return self._request("differentialLightCurve", method=method)
 
+    def timeProfile(self):
+        return self._request("timeProfile")
+
     def phaseFold(self, period_days, epoch=None):
         return self._request("phaseFold", period_days, epoch=epoch)
 

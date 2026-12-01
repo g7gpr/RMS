@@ -30,6 +30,7 @@ _REMOTE_METHODS = {
     "usedReferenceLightCurves",
     "metadata",
     "differentialLightCurve",
+    "timeProfile",
     "phaseFold",
     "phaseFoldDifferential",
 }
@@ -44,6 +45,7 @@ _STATE_FIELDS = (
     "target_dec",
     "target_mag",
     "reference_names",
+    "time_profile",
 )
 
 
