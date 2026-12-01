@@ -88,7 +88,6 @@ _HTML = """<!doctype html>
         <option value="">Loading variable stars…</option>
       </select>
     </label>
-    <p class="choice-hint">Choose a known variable star above or enter coordinates below; these are alternative ways to find a target.</p>
     <button id="load-variable-star" type="submit">Find selected star</button>
   </form>
   <form id="coordinates-form">
