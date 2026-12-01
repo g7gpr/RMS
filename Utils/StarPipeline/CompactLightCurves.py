@@ -1,4 +1,4 @@
-"""Incrementally compact per-session StarPipeline light-curve files.
+"""Incrementally compact per-session StarPipeline data across stations.
 
 Raw session files remain authoritative and are never removed. Compacted chunks
 and their manifests are published atomically so queries can safely read both
@@ -21,7 +21,7 @@ from RMS.Astrometry.Conversions import datetime2JD
 
 
 _LOG = logging.getLogger(__name__)
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 _COMPACTION_DIR = ".compacted"
 
 
@@ -115,11 +115,11 @@ def _safe_source_id(path, station_dir):
     relative = path.relative_to(station_dir)
     if any(part.startswith(".") for part in relative.parts):
         return None
-    return relative.as_posix()
+    return (Path(station_dir.name) / relative).as_posix()
 
 
-def _compact_year(station_dir, year, source_files, min_new_files, dry_run):
-    compact_dir = station_dir / _COMPACTION_DIR / str(year)
+def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
+    compact_dir = star_dir / _COMPACTION_DIR / str(year)
     manifest_path = compact_dir / "manifest.json"
     if dry_run:
         manifest = _read_manifest(manifest_path)
@@ -132,9 +132,8 @@ def _compact_year(station_dir, year, source_files, min_new_files, dry_run):
         if not pending or (manifest["chunks"] and len(pending) < min_new_files):
             return 0
         _LOG.info(
-            "%s/%s/%s: would compact %d new session files",
-            station_dir.parent.name,
-            station_dir.name,
+            "%s/%s: would compact %d new session files",
+            star_dir.name,
             year,
             len(pending),
         )
@@ -205,9 +204,8 @@ def _compact_year(station_dir, year, source_files, min_new_files, dry_run):
         _atomic_write_json(manifest_path, manifest)
 
         _LOG.info(
-            "%s/%s/%s: compacted %d session files into %s (%d observations)",
-            station_dir.parent.name,
-            station_dir.name,
+            "%s/%s: compacted %d session files into %s (%d observations)",
+            star_dir.name,
             year,
             len(pending),
             chunk_name,
@@ -217,11 +215,12 @@ def _compact_year(station_dir, year, source_files, min_new_files, dry_run):
 
 
 def compactArchive(archive_root, min_new_files=10, dry_run=False):
-    """Compact new source files by star, station, and session-start year.
+    """Compact new source files by star and session-start year.
 
     The first compaction for a year includes all available source sessions.
     Later compactions run when at least ``min_new_files`` un-compacted sessions
-    are available. Smaller pending sets remain readable as raw files.
+    are available across all stations observing that star. Smaller pending
+    sets remain readable as raw files.
     """
     archive_root = Path(archive_root).expanduser()
     if not archive_root.is_dir():
@@ -244,22 +243,22 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
             for path in star_dir.iterdir()
             if path.is_dir() and not path.name.startswith(".")
         )
+        by_year = {}
         for station_dir in station_dirs:
-            by_year = {}
             for filename in station_dir.rglob("*.npy"):
                 source_id = _safe_source_id(filename, station_dir)
                 if source_id is None:
                     continue
                 year, _ = _session_metadata(filename)
                 by_year.setdefault(year, []).append((source_id, filename))
-            for year, source_files in sorted(by_year.items()):
-                compacted_files += _compact_year(
-                    station_dir,
-                    year,
-                    sorted(source_files),
-                    min_new_files,
-                    dry_run,
-                )
+        for year, source_files in sorted(by_year.items()):
+            compacted_files += _compact_year(
+                star_dir,
+                year,
+                sorted(source_files),
+                min_new_files,
+                dry_run,
+            )
 
     return compacted_files
 
@@ -275,7 +274,7 @@ def main(argv=None):
         "--min-new-files",
         type=int,
         default=10,
-        help="Minimum new session files per existing yearly manifest before adding a chunk",
+        help="Minimum new session files per star/year before adding a chunk",
     )
     parser.add_argument(
         "--dry-run",

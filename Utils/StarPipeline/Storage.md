@@ -114,10 +114,11 @@ compactor do not encounter a partially written `.npy` file.
 
 Raw per-session files remain authoritative and are never removed by
 compaction. The compactor adds immutable, compressed NumPy chunks, partitioned
-by star, station, and the session-start year:
+by star and session-start year. Each chunk can contain observations from
+multiple stations:
 
 ```text
-<star>/<station>/.compacted/<year>/
+<star>/.compacted/<year>/
     manifest.json
     chunk_<unique-id>.npz
 ```
@@ -127,26 +128,26 @@ Each chunk stores:
 | Array | Contents |
 |---|---|
 | `observations` | Structured observations with the same fields and dtype as `Query.OBSERVATION_DTYPE` |
-| `source_ids` | Original session filename path relative to the station directory, repeated for each observation |
+| `source_ids` | Original session filename path relative to the star directory, including its station directory, repeated for each observation |
 | `session_start_jd` | Session start Julian date, repeated for each observation |
 
 The observation records retain station, observation time, catalogue magnitude
 and coordinates, and pixel scale per observation. In particular, pixel scale
-is not assumed constant across sessions. `source_ids` and
+is not assumed constant across stations or sessions. `source_ids` and
 `session_start_jd` preserve session provenance previously available from
 source filenames. The manifest lists every source file included in its chunks
-and the chunk files themselves.
+across all stations and the chunk files themselves.
 
-The compaction worker scans all star/station directories. The first run for a
-year compacts all of its source files immediately, even when fewer than the
-configured threshold are present. Later runs add a chunk when at least
-`--min-new-files` uncompacted sessions have accumulated for that year
-(default: 10). Files below the threshold remain available to queries as raw
-files and are picked up by a later run. A lock serializes compaction of an
-individual station/year. Chunks are written first; then the manifest is
-atomically replaced. An interrupted run therefore leaves the previous
-manifest and all raw source files intact. Unreferenced chunk files from an
-interrupted publication are harmless and are not read.
+The compaction worker scans all stations for each star. The first run for a
+star/year compacts all of its source files immediately, even when fewer than
+the configured threshold are present. Later runs add a chunk when at least
+`--min-new-files` uncompacted sessions have accumulated across all stations
+for that star/year (default: 10). Files below the threshold remain available
+to queries as raw files and are picked up by a later run. A lock serializes
+compaction for an individual star/year. Chunks are written first; then the
+manifest is atomically replaced. An interrupted run therefore leaves the
+previous manifest and all raw source files intact. Unreferenced chunk files
+from an interrupted publication are harmless and are not read.
 
 The query reader loads the chunks listed in each manifest, then reads only raw
 files whose relative source paths are not listed as compacted. It never removes
