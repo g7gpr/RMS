@@ -114,11 +114,14 @@ compactor do not encounter a partially written `.npy` file.
 
 `Utils.StarPipeline.UnfoldedLightCurves` creates one `unfolded.npy` file per
 star, grouped under an output root separate from the observation archive. It
-groups source files by station and session. In each frame, every star is
-calibrated against the mean `(observed magnitude - catalogue magnitude)` of
-the other stars in that frame. Frames without another usable star are skipped.
-The calibrated magnitude is the target's observed magnitude minus that
-reference mean.
+groups source files by station and session. For each target star, it uses only
+same-frame stars within 10 degrees of its catalogue position as references,
+matching the default spatial radius in `Query.selectReferenceStars`. In each
+frame the target is calibrated against the mean `(observed magnitude -
+catalogue magnitude)` of those references. Frames without another usable
+nearby star are skipped. The calibrated magnitude is the target's observed
+magnitude minus that reference mean. Source-file coordinates are read from
+filename metadata so distant observations need not be loaded.
 
 Each output is a one-dimensional structured NumPy array with two signed
 integer fields:
