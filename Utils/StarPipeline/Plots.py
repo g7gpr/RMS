@@ -829,6 +829,49 @@ def plotDifferentialEnsemble(
     return figure
 
 
+def plotUnfoldedDifferential(
+    query,
+    method="ensemble_mean",
+    output_dir=".",
+    output_filename=None,
+):
+    """Plot an unfolded differential light curve against Julian date."""
+    if not isinstance(query, _QUERY_TYPES):
+        raise TypeError("Expected a Query instance")
+    jd, differential = query.differentialLightCurve(method=method)[:2]
+    if not len(jd):
+        raise RuntimeError(
+            "No differential observations available for {} using {}".format(
+                query.target_name,
+                method,
+            )
+        )
+
+    figure, axis = plt.subplots(figsize=(12, 6))
+    axis.scatter(jd, differential, s=5, alpha=0.5)
+    axis.invert_yaxis()
+    axis.set_xlabel("Julian Date")
+    _set_differential_magnitude_axis(
+        axis,
+        query.target_mag,
+        method,
+        differential,
+    )
+    axis.set_title(
+        "{} — unfolded differential light curve ({})".format(
+            query.target_name,
+            method.replace("_", " "),
+        )
+    )
+    axis.grid(True, alpha=0.3)
+    figure.tight_layout()
+    filename = output_filename or "{}_unfolded.png".format(
+        _safe_name(query.target_name)
+    )
+    _save_figure(figure, output_dir, filename)
+    return figure
+
+
 def plotQueryLayout(
     query,
     period_days,

@@ -43,7 +43,7 @@ import matplotlib.pyplot as plt
 import RMS.ConfigReader as cr
 from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
-from Utils.StarPipeline.Plots import plotQueryLayout
+from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
 
 
@@ -123,7 +123,7 @@ _HTML = """<!doctype html>
         <option value="least_squares">Least squares</option>
       </select>
     </label>
-    <label>Period (days) <input id="period" type="number" step="any" min="0" required></label>
+    <label>Period (days; leave blank for unfolded plot) <input id="period" type="number" step="any" min="0"></label>
     <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
     <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
@@ -349,11 +349,12 @@ $('run-query').addEventListener('click', async () => {
   try {
     const requestId = targetRequestId;
     const target = selectedTarget;
-    const period = Number($('period').value);
+    const rawPeriod = $('period').value.trim();
+    const period = rawPeriod === '' ? null : Number(rawPeriod);
     const bins = Number($('bins').value);
     const references = chosenReferences();
     if (!target) throw new Error('Find and select a target star first.');
-    if (!Number.isFinite(period) || period <= 0) throw new Error('Period must be greater than zero.');
+    if (period !== null && (!Number.isFinite(period) || period <= 0)) throw new Error('Period must be greater than zero.');
     if (!Number.isInteger(bins) || bins < 1 || bins > 2000) throw new Error('Bins must be an integer from 1 to 2000.');
     if (!references.length) throw new Error('Select at least one reference star.');
     invalidateActiveQuery();
@@ -394,7 +395,10 @@ $('run-query').addEventListener('click', async () => {
           $('profile-download').hidden = false;
           $('metadata').textContent =
             `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
-            `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins} | ` +
+            `Method: ${status.method} | ` +
+            (status.period_days === null
+              ? 'Unfolded light curve | '
+              : `Period: ${status.period_days} d | Bins: ${status.phase_bins} | `) +
             `Observations: ${status.use_all_observations ? 'all' : 'random sample, max 100,000'}`;
           $('results').hidden = false;
           setStatus(`Query complete in ${status.duration_seconds.toFixed(1)} seconds.`);
@@ -761,7 +765,12 @@ def create_handler(catalog, archive_path, output_dir, username, password):
 
                 if parsed_path.path == "/api/query":
                     target = _candidate_by_identity(catalog, data.get("target"))
-                    period_days = float(data.get("period_days"))
+                    raw_period_days = data.get("period_days")
+                    period_days = (
+                        None
+                        if raw_period_days is None or raw_period_days == ""
+                        else float(raw_period_days)
+                    )
                     raw_phase_bins = data.get("phase_bins")
                     phase_bins = int(raw_phase_bins)
                     references = data.get("references")
@@ -770,7 +779,9 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     include_data_archive = data.get("include_data_archive", False)
                     plot_all_raw_data = data.get("plot_all_raw_data", False)
                     use_all_observations = data.get("use_all_observations", False)
-                    if not math.isfinite(period_days) or period_days <= 0:
+                    if period_days is not None and (
+                        not math.isfinite(period_days) or period_days <= 0
+                    ):
                         raise ValueError("Period must be a positive finite number")
                     if not isinstance(include_station_map, bool):
                         raise ValueError("include_station_map must be a boolean")
@@ -930,16 +941,24 @@ def _run_query(
         )
         plot_started = time.perf_counter()
         with _PLOT_LOCK:
-            figure = plotQueryLayout(
-                query,
-                period_days=period_days,
-                method=method,
-                phase_bins=phase_bins,
-                include_station_map=include_station_map,
-                plot_all_raw_data=plot_all_raw_data,
-                output_dir=plot_path.parent,
-                output_filename=plot_path.name,
-            )
+            if period_days is None:
+                figure = plotUnfoldedDifferential(
+                    query,
+                    method=method,
+                    output_dir=plot_path.parent,
+                    output_filename=plot_path.name,
+                )
+            else:
+                figure = plotQueryLayout(
+                    query,
+                    period_days=period_days,
+                    method=method,
+                    phase_bins=phase_bins,
+                    include_station_map=include_station_map,
+                    plot_all_raw_data=plot_all_raw_data,
+                    output_dir=plot_path.parent,
+                    output_filename=plot_path.name,
+                )
             plt.close(figure)
         stage_timings["plot_generation_seconds"] = time.perf_counter() - plot_started
         if include_data_archive:

@@ -407,8 +407,10 @@ the catalogue within 0.1 degrees of entered coordinates, displays all
 returned stars ordered by magnitude, and lets the user choose the exact
 target. The user can retain the five automatically selected references,
 adjust their selection, or search for a custom reference by coordinates.
-Period and phase-bin count are supplied before a plot job is started. Plot
-generation runs in a background thread; the page polls for completion and
+Period and phase-bin count can be supplied before a plot job is started. If the
+period is left blank, the web app plots the unfolded differential light curve
+against Julian date; otherwise it generates the phase-folded query layout.
+Plot generation runs in a background thread; the page polls for completion and
 displays the resulting image. Completed queries also provide a download link
 for a `.tar.bz2` archive containing `observations.json`. The JSON structure is
 `{jd: {star: [observation, ...]}}`; each observation includes every field
