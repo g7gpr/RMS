@@ -839,6 +839,7 @@ def plotQueryLayout(
     output_filename=None,
     target_title=None,
     include_station_map=False,
+    plot_raw_data=True,
 ):
     """Create and save a raw, differential, magnitude, and astrometry plot.
 
@@ -862,6 +863,8 @@ def plotQueryLayout(
         target_title: [str or None] Optional display name for the plot title.
         include_station_map: [bool] If true, add a world map of contributing
             stations beneath the other panels.
+        plot_raw_data: [bool] If true, draw individual target observations in
+            the raw phase panel in addition to the binned curve.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -935,15 +938,16 @@ def plotQueryLayout(
         raw_bin_phase,
         raw_bin_magnitude,
     )
-    raw_axis.scatter(
-        raw_phase,
-        raw_magnitude,
-        s=3,
-        color="0.55",
-        alpha=0.12,
-        linewidths=0,
-        label="Raw GMN Data",
-    )
+    if plot_raw_data:
+        raw_axis.scatter(
+            raw_phase,
+            raw_magnitude,
+            s=3,
+            color="0.55",
+            alpha=0.12,
+            linewidths=0,
+            label="Raw GMN Data",
+        )
     raw_axis.plot(
         raw_display_phase,
         raw_display_magnitude,
@@ -965,7 +969,8 @@ def plotQueryLayout(
     )
     raw_axis.invert_yaxis()
     raw_axis.grid(True, alpha=0.3)
-    raw_axis.legend(fontsize="small")
+    if plot_raw_data:
+        raw_axis.legend(fontsize="small")
 
     differential_central = (
         (differential_phase >= -0.5) & (differential_phase <= 0.5)

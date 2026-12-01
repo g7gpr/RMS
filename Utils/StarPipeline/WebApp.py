@@ -117,6 +117,8 @@ _HTML = """<!doctype html>
     <label>Period (days) <input id="period" type="number" step="any" min="0" required></label>
     <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
+    <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
+    <label><input id="plot-raw-data" type="checkbox"> Plot individual raw observations in the top panel</label>
     <button id="run-query" type="button">Run query</button>
   </section>
   <div id="status" class="status" role="status"></div>
@@ -354,7 +356,9 @@ $('run-query').addEventListener('click', async () => {
       references,
       period_days: period,
       phase_bins: bins,
-      include_station_map: $('include-station-map').checked
+      include_station_map: $('include-station-map').checked,
+      include_data_archive: $('include-data-archive').checked,
+      plot_raw_data: $('plot-raw-data').checked
     });
     if (requestId !== targetRequestId || selectedTarget !== target) return;
     activeQueryId = job.id;
@@ -373,8 +377,10 @@ $('run-query').addEventListener('click', async () => {
           pollTimer = null;
           activeQueryId = null;
           $('plot').src = `/plots/${encodeURIComponent(job.id)}.png`;
-          $('data-download').href = `/data/${encodeURIComponent(job.id)}.tar.bz2`;
-          $('data-download').hidden = false;
+          if (status.include_data_archive) {
+            $('data-download').href = `/data/${encodeURIComponent(job.id)}.tar.bz2`;
+            $('data-download').hidden = false;
+          }
           $('profile-download').href = `/profiles/${encodeURIComponent(job.id)}.json`;
           $('profile-download').hidden = false;
           $('metadata').textContent =
@@ -750,10 +756,16 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     phase_bins = int(raw_phase_bins)
                     references = data.get("references")
                     include_station_map = data.get("include_station_map", False)
+                    include_data_archive = data.get("include_data_archive", False)
+                    plot_raw_data = data.get("plot_raw_data", False)
                     if not math.isfinite(period_days) or period_days <= 0:
                         raise ValueError("Period must be a positive finite number")
                     if not isinstance(include_station_map, bool):
                         raise ValueError("include_station_map must be a boolean")
+                    if not isinstance(include_data_archive, bool):
+                        raise ValueError("include_data_archive must be a boolean")
+                    if not isinstance(plot_raw_data, bool):
+                        raise ValueError("plot_raw_data must be a boolean")
                     if (
                         isinstance(raw_phase_bins, bool)
                         or phase_bins != float(raw_phase_bins)
@@ -791,7 +803,11 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     )
                     job_id = uuid.uuid4().hex
                     plot_path = output_dir / "{}.png".format(job_id)
-                    data_path = output_dir / "{}.tar.bz2".format(job_id)
+                    data_path = (
+                        output_dir / "{}.tar.bz2".format(job_id)
+                        if include_data_archive
+                        else None
+                    )
                     profile_path = output_dir / "{}_time_profile.json".format(job_id)
                     job = {
                         "id": job_id,
@@ -802,8 +818,10 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         "phase_bins": phase_bins,
                         "method": method,
                         "include_station_map": include_station_map,
+                        "include_data_archive": include_data_archive,
+                        "plot_raw_data": plot_raw_data,
                         "plot_path": str(plot_path),
-                        "data_path": str(data_path),
+                        "data_path": str(data_path) if data_path is not None else None,
                         "profile_path": str(profile_path),
                         "error": None,
                     }
@@ -818,6 +836,8 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                             phase_bins,
                             method,
                             include_station_map,
+                            include_data_archive,
+                            plot_raw_data,
                             plot_path,
                             data_path,
                             profile_path,
@@ -850,6 +870,8 @@ def _run_query(
     phase_bins,
     method,
     include_station_map,
+    include_data_archive,
+    plot_raw_data,
     plot_path,
     data_path,
     profile_path,
@@ -871,14 +893,16 @@ def _run_query(
                 method=method,
                 phase_bins=phase_bins,
                 include_station_map=include_station_map,
+                plot_raw_data=plot_raw_data,
                 output_dir=plot_path.parent,
                 output_filename=plot_path.name,
             )
             plt.close(figure)
         stage_timings["plot_generation_seconds"] = time.perf_counter() - plot_started
-        archive_started = time.perf_counter()
-        _write_query_archive(query, data_path)
-        stage_timings["data_archive_seconds"] = time.perf_counter() - archive_started
+        if include_data_archive:
+            archive_started = time.perf_counter()
+            _write_query_archive(query, data_path)
+            stage_timings["data_archive_seconds"] = time.perf_counter() - archive_started
         stage_timings["worker_seconds"] = time.perf_counter() - started_at
         _write_query_profile(
             query,
@@ -890,6 +914,8 @@ def _run_query(
                 "method": method,
                 "period_days": period_days,
                 "phase_bins": phase_bins,
+                "include_data_archive": include_data_archive,
+                "plot_raw_data": plot_raw_data,
                 "timings": stage_timings,
             },
         )
