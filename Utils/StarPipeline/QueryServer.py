@@ -25,6 +25,7 @@ _REMOTE_METHODS = {
     "setDateRange",
     "selectReferenceStars",
     "applyReferenceStars",
+    "setObservationLimit",
     "rawLightCurve",
     "referenceLightCurves",
     "usedReferenceLightCurves",

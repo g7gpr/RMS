@@ -194,6 +194,12 @@ class QueryClient:
     def applyReferenceStars(self, reference_names):
         return self._request("applyReferenceStars", reference_names=reference_names)
 
+    def setObservationLimit(self, max_observations=None):
+        return self._request(
+            "setObservationLimit",
+            max_observations=max_observations,
+        )
+
     def rawLightCurve(self):
         return self._request("rawLightCurve")
 

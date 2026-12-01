@@ -839,7 +839,7 @@ def plotQueryLayout(
     output_filename=None,
     target_title=None,
     include_station_map=False,
-    plot_raw_data=True,
+    plot_all_raw_data=False,
 ):
     """Create and save a raw, differential, magnitude, and astrometry plot.
 
@@ -863,8 +863,9 @@ def plotQueryLayout(
         target_title: [str or None] Optional display name for the plot title.
         include_station_map: [bool] If true, add a world map of contributing
             stations beneath the other panels.
-        plot_raw_data: [bool] If true, draw individual target observations in
-            the raw phase panel in addition to the binned curve.
+        plot_all_raw_data: [bool] If true, draw every target observation in the
+            raw phase panel. Otherwise draw a random sample of at most 1,000
+            points.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -898,9 +899,10 @@ def plotQueryLayout(
                 method,
             )
         )
-    differential_phase, differential_magnitude, _ = query.phaseFoldDifferential(
+    differential_phase, differential_magnitude, _ = Query._phase_fold_data(
+        differential_jd,
+        differential_magnitude,
         period_days,
-        method=method,
         epoch=fold_epoch,
     )
 
@@ -938,16 +940,31 @@ def plotQueryLayout(
         raw_bin_phase,
         raw_bin_magnitude,
     )
-    if plot_raw_data:
-        raw_axis.scatter(
-            raw_phase,
-            raw_magnitude,
-            s=3,
-            color="0.55",
-            alpha=0.12,
-            linewidths=0,
-            label="Raw GMN Data",
+    raw_point_count = len(raw_phase) if plot_all_raw_data else min(1000, len(raw_phase))
+    if raw_point_count < len(raw_phase):
+        raw_sample_indices = np.random.default_rng().choice(
+            len(raw_phase),
+            size=raw_point_count,
+            replace=False,
         )
+        raw_plot_phase = raw_phase[raw_sample_indices]
+        raw_plot_magnitude = raw_magnitude[raw_sample_indices]
+    else:
+        raw_plot_phase = raw_phase
+        raw_plot_magnitude = raw_magnitude
+    raw_axis.scatter(
+        raw_plot_phase,
+        raw_plot_magnitude,
+        s=3,
+        color="0.55",
+        alpha=0.12,
+        linewidths=0,
+        label=(
+            "Raw GMN Data"
+            if plot_all_raw_data
+            else "Random sample of raw GMN data"
+        ),
+    )
     raw_axis.plot(
         raw_display_phase,
         raw_display_magnitude,
@@ -969,8 +986,7 @@ def plotQueryLayout(
     )
     raw_axis.invert_yaxis()
     raw_axis.grid(True, alpha=0.3)
-    if plot_raw_data:
-        raw_axis.legend(fontsize="small")
+    raw_axis.legend(fontsize="small")
 
     differential_central = (
         (differential_phase >= -0.5) & (differential_phase <= 0.5)

@@ -182,6 +182,7 @@ class Query:
             time.perf_counter() - target_started,
         )
         self._frame_dict = None
+        self._sampled_observations = None
         self._finish_profile(initialization_started)
         self._profile_history.append(copy.deepcopy(self.time_profile))
 
@@ -219,6 +220,106 @@ class Query:
         ))
         profile["operations"] = copy.deepcopy(getattr(self, "_profile_history", []))
         return profile
+
+    @_profiled_query_method
+    def setObservationLimit(self, max_observations=None):
+        """Randomly limit query observations while preserving whole frames.
+
+        A frame is a Julian-date/station pair. Sampling whole frames keeps the
+        target and comparison-star measurements aligned for differential
+        photometry, and the total selected observation rows do not exceed the
+        requested limit.
+        """
+        if max_observations is None:
+            self._sampled_observations = None
+            self._frame_dict = None
+            return
+        if (
+            isinstance(max_observations, (bool, np.bool_))
+            or not isinstance(max_observations, (int, np.integer))
+            or max_observations < 1
+        ):
+            raise ValueError("max_observations must be a positive integer or None")
+
+        started = time.perf_counter()
+        star_names = list(dict.fromkeys([self.target_name] + self.reference_names))
+        observations_by_star = {
+            name: self._get_observations(name) for name in star_names
+        }
+        total_observations = sum(map(len, observations_by_star.values()))
+        self._record_profile_count(
+            "observations_available_for_sampling",
+            total_observations,
+        )
+
+        if total_observations <= max_observations:
+            self._sampled_observations = observations_by_star
+            selected_frame_count = len(
+                self._observation_frame_keys(observations_by_star[self.target_name])
+            )
+        else:
+            frame_keys_by_star = {
+                name: self._observation_frame_keys(observations)
+                for name, observations in observations_by_star.items()
+            }
+            target_frame_keys = np.unique(frame_keys_by_star[self.target_name])
+            all_frame_keys = np.concatenate(list(frame_keys_by_star.values()))
+            unique_frame_keys, frame_observation_counts = np.unique(
+                all_frame_keys,
+                return_counts=True,
+            )
+            target_frame_mask = np.isin(unique_frame_keys, target_frame_keys)
+            candidate_frame_keys = unique_frame_keys[target_frame_mask]
+            candidate_counts = frame_observation_counts[target_frame_mask]
+
+            selected_mask = np.zeros(len(candidate_frame_keys), dtype=bool)
+            remaining_observations = int(max_observations)
+            for frame_index in np.random.default_rng().permutation(
+                len(candidate_frame_keys)
+            ):
+                frame_count = int(candidate_counts[frame_index])
+                if frame_count <= remaining_observations:
+                    selected_mask[frame_index] = True
+                    remaining_observations -= frame_count
+                    if remaining_observations == 0:
+                        break
+
+            if not np.any(selected_mask):
+                raise ValueError(
+                    "No complete observation frame fits the requested observation limit"
+                )
+            selected_frame_keys = candidate_frame_keys[selected_mask]
+            self._sampled_observations = {
+                name: observations[
+                    np.isin(
+                        frame_keys_by_star[name],
+                        selected_frame_keys,
+                    )
+                ]
+                for name, observations in observations_by_star.items()
+            }
+            selected_frame_count = int(np.count_nonzero(selected_mask))
+
+        selected_observations = sum(
+            map(len, self._sampled_observations.values())
+        )
+        self._record_profile_count("observations_sampled", selected_observations)
+        self._record_profile_count("sampled_frames", selected_frame_count)
+        self._record_profile_time(
+            "observation_sampling_seconds",
+            time.perf_counter() - started,
+        )
+        self._frame_dict = None
+
+    @staticmethod
+    def _observation_frame_keys(observations):
+        keys = np.empty(
+            len(observations),
+            dtype=[("jd", np.float64), ("station", "U6")],
+        )
+        keys["jd"] = observations["jd"]
+        keys["station"] = observations["station"]
+        return keys
 
     def _resolve_target(self):
         """Resolve the requested coordinates to a catalogue object.
@@ -320,6 +421,7 @@ class Query:
         ):
             raise ValueError("earliest_jd must not be greater than latest_jd")
         self._frame_dict = None
+        self._sampled_observations = None
         return self
 
     def _date_mask(self, observations):
@@ -455,6 +557,19 @@ class Query:
         return sorted(files)
 
     def _get_observations(self, star_name, stations_list=None):
+        sampled_observations = getattr(self, "_sampled_observations", None)
+        if sampled_observations is not None:
+            observations = sampled_observations.get(
+                star_name,
+                np.empty(0, dtype=self.OBSERVATION_DTYPE),
+            )
+            if stations_list is not None and len(observations):
+                observations = observations[
+                    np.isin(observations["station"], list(stations_list))
+                ]
+            self._record_profile_count("sampled_observation_cache_hits")
+            return observations
+
         started = time.perf_counter()
         observations = self._load_observations(star_name, stations_list)
         elapsed = time.perf_counter() - started
@@ -735,6 +850,7 @@ class Query:
 
         self.reference_names = [name for name, _ in candidates]
         self._frame_dict = None
+        self._sampled_observations = None
         self._record_profile_time(
             "reference_selection_seconds",
             time.perf_counter() - selection_started,
@@ -808,6 +924,7 @@ class Query:
             raise TypeError("Reference star names must be strings")
         self.reference_names = names
         self._frame_dict = None
+        self._sampled_observations = None
         return names
 
     @_profiled_query_method

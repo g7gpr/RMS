@@ -188,6 +188,12 @@ item is a string. It does not confirm that a name has archive data. The CSV
 plotting interface described below accepts reference coordinates and resolves
 them through the catalogue.
 
+For faster exploratory queries, `setObservationLimit(100_000)` selects a
+random subset of at most the requested number of target and reference
+observations. Sampling keeps complete Julian-date/station frames together so
+the target and reference measurements remain aligned. Pass `None` to use all
+observations.
+
 `referenceLightCurves()` returns date-filtered observation arrays for selected
 references. `usedReferenceLightCurves()` returns only those reference
 observations that coincide with the target at the same station and Julian

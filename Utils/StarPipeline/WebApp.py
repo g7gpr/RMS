@@ -118,7 +118,8 @@ _HTML = """<!doctype html>
     <label>Phase bins <input id="bins" type="number" min="1" step="1" value="100" required></label>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
     <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
-    <label><input id="plot-raw-data" type="checkbox"> Plot individual raw observations in the top panel</label>
+    <label><input id="plot-all-raw-data" type="checkbox"> Plot all raw observations in the top panel</label>
+    <label><input id="use-all-observations" type="checkbox"> Use all observations</label>
     <button id="run-query" type="button">Run query</button>
   </section>
   <div id="status" class="status" role="status"></div>
@@ -358,7 +359,8 @@ $('run-query').addEventListener('click', async () => {
       phase_bins: bins,
       include_station_map: $('include-station-map').checked,
       include_data_archive: $('include-data-archive').checked,
-      plot_raw_data: $('plot-raw-data').checked
+      plot_all_raw_data: $('plot-all-raw-data').checked,
+      use_all_observations: $('use-all-observations').checked
     });
     if (requestId !== targetRequestId || selectedTarget !== target) return;
     activeQueryId = job.id;
@@ -385,7 +387,8 @@ $('run-query').addEventListener('click', async () => {
           $('profile-download').hidden = false;
           $('metadata').textContent =
             `Target: ${status.target_name} | References: ${status.reference_names.join(', ')} | ` +
-            `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins}`;
+            `Method: ${status.method} | Period: ${status.period_days} d | Bins: ${status.phase_bins} | ` +
+            `Observations: ${status.use_all_observations ? 'all' : 'random sample, max 100,000'}`;
           $('results').hidden = false;
           setStatus(`Query complete in ${status.duration_seconds.toFixed(1)} seconds.`);
         }
@@ -757,15 +760,18 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     references = data.get("references")
                     include_station_map = data.get("include_station_map", False)
                     include_data_archive = data.get("include_data_archive", False)
-                    plot_raw_data = data.get("plot_raw_data", False)
+                    plot_all_raw_data = data.get("plot_all_raw_data", False)
+                    use_all_observations = data.get("use_all_observations", False)
                     if not math.isfinite(period_days) or period_days <= 0:
                         raise ValueError("Period must be a positive finite number")
                     if not isinstance(include_station_map, bool):
                         raise ValueError("include_station_map must be a boolean")
                     if not isinstance(include_data_archive, bool):
                         raise ValueError("include_data_archive must be a boolean")
-                    if not isinstance(plot_raw_data, bool):
-                        raise ValueError("plot_raw_data must be a boolean")
+                    if not isinstance(plot_all_raw_data, bool):
+                        raise ValueError("plot_all_raw_data must be a boolean")
+                    if not isinstance(use_all_observations, bool):
+                        raise ValueError("use_all_observations must be a boolean")
                     if (
                         isinstance(raw_phase_bins, bool)
                         or phase_bins != float(raw_phase_bins)
@@ -819,7 +825,8 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         "method": method,
                         "include_station_map": include_station_map,
                         "include_data_archive": include_data_archive,
-                        "plot_raw_data": plot_raw_data,
+                        "plot_all_raw_data": plot_all_raw_data,
+                        "use_all_observations": use_all_observations,
                         "plot_path": str(plot_path),
                         "data_path": str(data_path) if data_path is not None else None,
                         "profile_path": str(profile_path),
@@ -837,7 +844,8 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                             method,
                             include_station_map,
                             include_data_archive,
-                            plot_raw_data,
+                            plot_all_raw_data,
+                            use_all_observations,
                             plot_path,
                             data_path,
                             profile_path,
@@ -871,7 +879,8 @@ def _run_query(
     method,
     include_station_map,
     include_data_archive,
-    plot_raw_data,
+    plot_all_raw_data,
+    use_all_observations,
     plot_path,
     data_path,
     profile_path,
@@ -885,6 +894,13 @@ def _run_query(
     stage_timings = {}
     figure = None
     try:
+        sampling_started = time.perf_counter()
+        query.setObservationLimit(
+            None if use_all_observations else 100_000,
+        )
+        stage_timings["observation_sampling_seconds"] = (
+            time.perf_counter() - sampling_started
+        )
         plot_started = time.perf_counter()
         with _PLOT_LOCK:
             figure = plotQueryLayout(
@@ -893,7 +909,7 @@ def _run_query(
                 method=method,
                 phase_bins=phase_bins,
                 include_station_map=include_station_map,
-                plot_raw_data=plot_raw_data,
+                plot_all_raw_data=plot_all_raw_data,
                 output_dir=plot_path.parent,
                 output_filename=plot_path.name,
             )
@@ -915,7 +931,9 @@ def _run_query(
                 "period_days": period_days,
                 "phase_bins": phase_bins,
                 "include_data_archive": include_data_archive,
-                "plot_raw_data": plot_raw_data,
+                "plot_all_raw_data": plot_all_raw_data,
+                "use_all_observations": use_all_observations,
+                "max_observations": None if use_all_observations else 100_000,
                 "timings": stage_timings,
             },
         )
