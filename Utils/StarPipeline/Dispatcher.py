@@ -174,24 +174,22 @@ def getJob(worker_id, queues_dir=QUEUES):
 
     queue_dir = Path(queues_dir) / worker_id
 
-    jobs = []
-    for job in queue_dir.iterdir():
-        try:
+    jobs = sorted(
+        (
+            job for job in queue_dir.iterdir()
             if (
-                not job.is_file()
-                or job.name.endswith(".completed")
-                or (queue_dir / f"{job.name}.completed").exists()
-            ):
-                continue
-            jobs.append((job.stat().st_mtime, job.name))
-        except FileNotFoundError:
-            # The dispatcher may remove a completed marker during this scan.
-            continue
+                job.is_file()
+                and not job.name.endswith(".completed")
+                and not (queue_dir / f"{job.name}.completed").exists()
+            )
+        ),
+        key=lambda p: p.stat().st_mtime
+    )
 
     if not jobs:
         return None
 
-    return min(jobs)[1]
+    return jobs[0].name
 
 def createJobQueues(queues_dir=QUEUES, registrations_dir=REGISTRATIONS):
     """Create queues for all registered workers.

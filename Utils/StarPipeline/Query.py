@@ -67,7 +67,6 @@ class Query:
         "ensemble_mean",
         "ensemble_median",
         "single_reference",
-        "least_squares",
     )
     OBSERVATION_DTYPE = np.dtype([
         ("station", "U6"),
@@ -1063,15 +1062,13 @@ class Query:
 
         Keyword arguments:
             method: [str] Differential strategy: ``ensemble_mean``,
-                ``ensemble_median``, ``single_reference``, or
-                ``least_squares``.
+                ``ensemble_median``, or ``single_reference``.
 
         Return:
-            [tuple] ``single_reference`` and ``least_squares`` return arrays
-            of Julian dates and differential magnitudes. Ensemble strategies
-            additionally return reference mean, reference scatter, and
-            reference count arrays. Empty arrays are returned when there are
-            no matching frames.
+            [tuple] For ``single_reference``, arrays of Julian dates and
+            differential magnitudes. Ensemble strategies additionally return
+            reference mean, reference scatter, and reference count arrays.
+            Empty arrays are returned when there are no matching frames.
 
         Raises:
             ValueError: If the method is unknown or ``single_reference`` does
@@ -1151,72 +1148,6 @@ class Query:
                     np.array([]),
                     np.array([], dtype=int),
                 )
-            self._record_profile_time(
-                "differential_calculation_seconds",
-                time.perf_counter() - calculation_started,
-            )
-            return result
-
-        elif method == "least_squares":
-            jd_list = []
-            differential_list = []
-            for jd, stations in frame_dict.items():
-                for frame in stations.values():
-                    if self.target_name not in frame:
-                        continue
-
-                    reference_data = [
-                        frame[name]
-                        for name in self.reference_names
-                        if name in frame
-                    ]
-                    if len(reference_data) < 2:
-                        continue
-
-                    observed_magnitudes = np.asarray(
-                        [data["obs_mag"] for data in reference_data],
-                        dtype=float,
-                    )
-                    catalog_magnitudes = np.asarray(
-                        [data["cat_mag"] for data in reference_data],
-                        dtype=float,
-                    )
-                    finite = (
-                        np.isfinite(observed_magnitudes)
-                        & np.isfinite(catalog_magnitudes)
-                    )
-                    observed_magnitudes = observed_magnitudes[finite]
-                    catalog_magnitudes = catalog_magnitudes[finite]
-                    if len(observed_magnitudes) < 2:
-                        continue
-
-                    design = np.column_stack(
-                        (observed_magnitudes, np.ones(len(observed_magnitudes)))
-                    )
-                    coefficients, _, rank, _ = np.linalg.lstsq(
-                        design, catalog_magnitudes, rcond=None
-                    )
-                    if rank < 2:
-                        continue
-
-                    target = frame[self.target_name]
-                    mapped_target_magnitude = (
-                        coefficients[0] * target["obs_mag"] + coefficients[1]
-                    )
-                    differential = mapped_target_magnitude - target["cat_mag"]
-                    if not np.isfinite(differential):
-                        continue
-                    jd_list.append(float(jd))
-                    differential_list.append(differential)
-
-            if jd_list:
-                order = np.argsort(jd_list)
-                result = (
-                    np.asarray(jd_list)[order],
-                    np.asarray(differential_list)[order],
-                )
-            else:
-                result = (np.array([]), np.array([]))
             self._record_profile_time(
                 "differential_calculation_seconds",
                 time.perf_counter() - calculation_started,
