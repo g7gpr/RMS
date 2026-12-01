@@ -201,9 +201,9 @@ def plotStarCatalog(
                 axis.plot(
                     theta,
                     radius,
-                    color="#777777",
+                    color="#d3d3d3",
                     linewidth=0.65,
-                    alpha=0.65,
+                    alpha=0.8,
                     zorder=1,
                 )
         theta, radius = _hemisphere_coordinates(ras[hemisphere_mask], decs[hemisphere_mask])
