@@ -91,8 +91,8 @@ _HTML = """<!doctype html>
     <button id="load-variable-star" type="submit">Find selected star</button>
   </form>
   <form id="coordinates-form">
-    <label>RA (degrees) <input name="ra" type="number" step="any" min="0" max="360" required></label>
-    <label>Dec (degrees) <input name="dec" type="number" step="any" min="-90" max="90" required></label>
+    <label>RA (decimal degrees) <input name="ra" type="number" step="any" min="0" max="360" required></label>
+    <label>Dec (decimal degrees) <input name="dec" type="number" step="any" min="-90" max="90" required></label>
     <button>Find target stars</button>
   </form>
 
@@ -107,8 +107,8 @@ _HTML = """<!doctype html>
     <div id="default-references" class="star-list"></div>
     <fieldset>
       <legend>Add a custom reference by coordinates</legend>
-      <label>RA <input id="reference-ra" type="number" step="any" min="0" max="360"></label>
-      <label>Dec <input id="reference-dec" type="number" step="any" min="-90" max="90"></label>
+      <label>RA (decimal degrees) <input id="reference-ra" type="number" step="any" min="0" max="360"></label>
+      <label>Dec (decimal degrees) <input id="reference-dec" type="number" step="any" min="-90" max="90"></label>
       <button id="find-reference" type="button">Find reference candidates</button>
       <label id="custom-candidates-label" hidden>Candidate
         <select id="custom-candidates"></select>
@@ -290,6 +290,14 @@ $('variable-star-form').addEventListener('submit', async (event) => {
     $('period').value = String(star.period_days);
     await findTargetCandidates(star.ra, star.dec, true);
   } catch (error) { showError(error); }
+});
+
+$('variable-star-select').addEventListener('change', (event) => {
+  const selectedIndex = event.currentTarget.value;
+  const star = selectedIndex === '' ? null : variableStars[Number(selectedIndex)];
+  if (!star) return;
+  $('coordinates-form').elements.namedItem('ra').value = String(star.ra);
+  $('coordinates-form').elements.namedItem('dec').value = String(star.dec);
 });
 
 $('variable-star-select').addEventListener('mousedown', (event) => {
