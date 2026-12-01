@@ -775,6 +775,9 @@ def process(sys_con, path_to_job, cat, cache_path):
                                 for record in records:
                                     log.info(
                                         f"Star {star_name} - Session {session} - Offset {record[0]} - Obs-Cat {record[1]} - Level {record[2]} - Amplitude {record[3]} - FWHM {record[4]} - Background {record[5]} - SNR {record[6]} - Saturated Count {record[7]} - Star Count {record[8]} - Xi {record[9]} - Eta {record[10]}")
+                                raise RuntimeError(
+                                    f"Failed to save observations for star {star_name}, session {session}"
+                                ) from e
 
 if __name__ == "__main__":
 
