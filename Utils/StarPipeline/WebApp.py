@@ -80,7 +80,8 @@ _HTML = """<!doctype html>
 </head>
 <body>
   <h1>StarPipeline Photometry Query</h1>
-  <p>Enter coordinates in degrees. Catalogue candidates within 0.1° are listed brightest first.</p>
+  <p>Select a star from the drop box below, or enter coordinates in degrees.</p>
+  <p>Catalogue matches within 0.1° are listed brightest first.</p>
   <form id="variable-star-form">
     <label>Known variable star
       <select id="variable-star-select">
