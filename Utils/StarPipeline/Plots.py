@@ -17,6 +17,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import tempfile
@@ -34,6 +35,7 @@ from Utils.StarPipeline.GCVS import GCVS
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.QueryClient import QueryRemote
 from Utils.StarPipeline.LightCurves import encodeOffsetGnomonic
+from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from RMS.Formats.StarCatalogQueries import Catalog
 
 
@@ -1716,6 +1718,347 @@ def _plotQueriesFromCsv(
     return output_paths
 
 
+def _plotGcvsRawLightCurve(
+    query,
+    gcvs_star,
+    output_dir,
+    output_filename,
+    gcvs_catalog,
+):
+    """Plot raw observations when differential plotting is unavailable."""
+    observations = query.rawLightCurve()
+    if not len(observations):
+        raise RuntimeError(
+            "No archived observations are available for {}".format(query.target_name)
+        )
+
+    figure, axis = plt.subplots(figsize=(12, 6))
+    period = gcvs_star.period_days
+    epoch = gcvs_star.epoch_jd
+    if period is not None and period > 0.0:
+        fold_epoch = (
+            epoch + 2_400_000.0
+            if epoch is not None
+            else float(np.min(observations["jd"]))
+        )
+        phase = np.mod(
+            (observations["jd"] - fold_epoch) / period,
+            1.0,
+        )
+        phase[phase > 0.5] -= 1.0
+        x_values = phase
+        axis.set_xlabel("Phase (GCVS period {:.8g} days)".format(period))
+        if epoch is not None:
+            model_phase = np.linspace(-0.5, 0.5, 1001)
+            model_jd = fold_epoch + model_phase * period
+            try:
+                predicted_magnitude = gcvs_catalog.expectedMagnitude(
+                    gcvs_star.ra_deg,
+                    gcvs_star.dec_deg,
+                    model_jd,
+                )
+            except (LookupError, ValueError) as error:
+                axis.text(
+                    0.99,
+                    0.98,
+                    "GCVS prediction unavailable: {}".format(error),
+                    transform=axis.transAxes,
+                    ha="right",
+                    va="top",
+                    fontsize="x-small",
+                )
+            else:
+                axis.plot(
+                    model_phase,
+                    predicted_magnitude,
+                    color="tab:purple",
+                    linewidth=1.2,
+                    label="GCVS estimated magnitude",
+                )
+    else:
+        x_values = observations["jd"]
+        axis.set_xlabel("Julian Date")
+
+    point_count = min(len(observations), 50_000)
+    if point_count < len(observations):
+        indices = np.random.default_rng(0).choice(
+            len(observations),
+            size=point_count,
+            replace=False,
+        )
+        x_values = x_values[indices]
+        magnitudes = observations["obs_mag"][indices]
+    else:
+        magnitudes = observations["obs_mag"]
+    axis.scatter(
+        x_values,
+        magnitudes,
+        s=4,
+        alpha=0.25,
+        color="tab:blue",
+        linewidths=0,
+        label="Raw archive observations",
+    )
+    axis.invert_yaxis()
+    axis.set_ylabel("Observed magnitude")
+    axis.set_title(
+        "{} — {} archived observations (GCVS {})".format(
+            query.target_name,
+            len(observations),
+            gcvs_star.variability_type or "type unknown",
+        )
+    )
+    axis.grid(True, alpha=0.3)
+    axis.legend(fontsize="small")
+    figure.tight_layout()
+    _save_figure(figure, output_dir, output_filename)
+    return figure
+
+
+def plotGCVSStarsFromArchive(
+    catalog,
+    pdf_path,
+    archive_path=LIGHT_CURVE_TEMPLATE_PATH,
+    min_observations=1000,
+    match_radius_deg=0.1,
+    method=None,
+    include_station_map=False,
+    gcvs_catalog=None,
+):
+    """Create a flattened PDF of GCVS stars with sufficient archived data.
+
+    Every GCVS coordinate is matched to the nearest star-catalogue entry
+    within ``match_radius_deg``. The matched archive light curve is counted,
+    and stars meeting ``min_observations`` are plotted as folded multi-panel
+    plots when they have a usable GCVS period, or unfolded plots otherwise.
+    If differential data cannot be plotted, a raw light-curve page is used.
+
+    Arguments:
+        catalog: [Catalog] Star catalogue used to resolve GCVS positions.
+        pdf_path: [str or Path] Destination for the flattened multipage PDF.
+
+    Keyword arguments:
+        archive_path: [str or Path] Root containing per-star archive
+            directories.
+        min_observations: [int] Minimum archived target observations per page.
+        match_radius_deg: [float] Maximum GCVS-to-star-catalogue separation.
+        method: [str or None] Differential method override for generated
+            differential plots.
+        include_station_map: [bool] Include the contributing-stations map in
+            folded plots.
+        gcvs_catalog: [GCVS or None] GCVS entries to process. Defaults to the
+            repository's ``share/gcvs5.txt`` catalog.
+
+    Return:
+        [list] The generated PDF path, or an empty list if no star meets the
+        observation threshold.
+
+    Raises:
+        ValueError: If options are invalid.
+        OSError: If the catalog, archive, or output PDF cannot be read/written.
+    """
+    if (
+        isinstance(min_observations, bool)
+        or not isinstance(min_observations, (int, np.integer))
+        or min_observations < 1
+    ):
+        raise ValueError("min_observations must be a positive integer")
+    if (
+        not math.isfinite(float(match_radius_deg))
+        or not 0.0 < float(match_radius_deg) <= 180.0
+    ):
+        raise ValueError("match_radius_deg must be greater than 0 and at most 180")
+    if method is not None and method not in Query._DIFFERENTIAL_METHODS:
+        raise ValueError("Unsupported differential method {!r}".format(method))
+
+    archive_path = Path(os.path.expanduser(str(archive_path)))
+    if not archive_path.is_dir():
+        raise FileNotFoundError(
+            "Photometry archive directory does not exist: {}".format(archive_path)
+        )
+    pdf_path = Path(os.path.expanduser(str(pdf_path)))
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    gcvs_catalog = (
+        gcvs_catalog
+        if gcvs_catalog is not None
+        else GCVS(match_radius_deg=match_radius_deg)
+    )
+    positioned_stars = [
+        star
+        for star in gcvs_catalog.stars
+        if math.isfinite(star.ra_deg) and math.isfinite(star.dec_deg)
+    ]
+    if not positioned_stars:
+        raise ValueError("GCVS catalog contains no stars with valid coordinates")
+
+    image_paths = []
+    seen_catalog_names = set()
+    summary = {
+        "matched": 0,
+        "above_threshold": 0,
+        "plotted": 0,
+        "not_found": 0,
+        "below_threshold": 0,
+        "failed": 0,
+        "duplicate_matches": 0,
+    }
+    with tempfile.TemporaryDirectory(prefix="rms-starpipeline-gcvs-") as temp_dir:
+        for start in range(0, len(positioned_stars), 1000):
+            batch = positioned_stars[start:start + 1000]
+            matches = catalog.queryRaDec(
+                np.asarray([star.ra_deg for star in batch]),
+                np.asarray([star.dec_deg for star in batch]),
+                radius_deg=match_radius_deg,
+                n_brightest=100,
+            )
+            for gcvs_star, candidates in zip(batch, matches):
+                if not candidates:
+                    summary["not_found"] += 1
+                    continue
+                candidate = min(candidates, key=lambda match: match[4])
+                target_name = candidate[0]
+                summary["matched"] += 1
+                if target_name in seen_catalog_names:
+                    summary["duplicate_matches"] += 1
+                    continue
+                seen_catalog_names.add(target_name)
+                if not (archive_path / target_name).is_dir():
+                    continue
+
+                query = None
+                figure = None
+                try:
+                    query = Query(
+                        float(candidate[1]),
+                        float(candidate[2]),
+                        catalog=catalog,
+                        archive_path=archive_path,
+                        target_name=target_name,
+                    )
+                    observations = query.rawLightCurve()
+                    observation_count = len(observations)
+                    if observation_count < min_observations:
+                        summary["below_threshold"] += 1
+                        continue
+                    summary["above_threshold"] += 1
+
+                    references = query.selectReferenceStars(
+                        min_observations=1,
+                        n_references=1 if method == "single_reference" else 5,
+                    )
+                    if references:
+                        query.applyReferenceStars(references)
+                        selected_method = method or (
+                            "single_reference"
+                            if len(references) == 1
+                            else "ensemble_mean"
+                        )
+                    else:
+                        selected_method = None
+
+                    filename = "{:05d}_{}_gcvs.png".format(
+                        summary["above_threshold"],
+                        _safe_name(target_name),
+                    )
+                    if selected_method is None or (
+                        selected_method == "least_squares" and len(references) < 2
+                    ):
+                        figure = _plotGcvsRawLightCurve(
+                            query,
+                            gcvs_star,
+                            temp_dir,
+                            filename,
+                            gcvs_catalog,
+                        )
+                    elif gcvs_star.period_days is not None and gcvs_star.period_days > 0:
+                        try:
+                            figure = plotQueryLayout(
+                                query,
+                                period_days=gcvs_star.period_days,
+                                method=selected_method,
+                                output_dir=temp_dir,
+                                output_filename=filename,
+                                target_title=gcvs_star.name,
+                                include_station_map=include_station_map,
+                                gcvs_catalog=gcvs_catalog,
+                            )
+                        except RuntimeError as error:
+                            print(
+                                "{}: differential plot unavailable ({}); "
+                                "using raw light curve".format(target_name, error)
+                            )
+                            figure = _plotGcvsRawLightCurve(
+                                query,
+                                gcvs_star,
+                                temp_dir,
+                                filename,
+                                gcvs_catalog,
+                            )
+                    else:
+                        try:
+                            figure = plotUnfoldedDifferential(
+                                query,
+                                method=selected_method,
+                                output_dir=temp_dir,
+                                output_filename=filename,
+                            )
+                        except RuntimeError as error:
+                            print(
+                                "{}: differential plot unavailable ({}); "
+                                "using raw light curve".format(target_name, error)
+                            )
+                            figure = _plotGcvsRawLightCurve(
+                                query,
+                                gcvs_star,
+                                temp_dir,
+                                filename,
+                                gcvs_catalog,
+                            )
+
+                    image_paths.append(Path(temp_dir) / filename)
+                    summary["plotted"] += 1
+                    print(
+                        "Plotted {} ({} observations, GCVS {})".format(
+                            target_name,
+                            observation_count,
+                            gcvs_star.name,
+                        )
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError) as error:
+                    summary["failed"] += 1
+                    print("Skipped {}: {}".format(target_name, error))
+                finally:
+                    if figure is not None:
+                        plt.close(figure)
+                    if query is not None and hasattr(query, "close"):
+                        query.close()
+
+            if (start + len(batch)) % 5000 < len(batch):
+                print(
+                    "Checked {} of {} GCVS entries".format(
+                        start + len(batch),
+                        len(positioned_stars),
+                    )
+                )
+
+        if image_paths:
+            with PdfPages(str(pdf_path)) as pdf_writer:
+                for image_path in image_paths:
+                    _save_flattened_pdf_page(pdf_writer, image_path)
+
+    print(
+        "GCVS archive report: {matched} catalogue matches; "
+        "{above_threshold} at/above {threshold} observations; "
+        "{plotted} plotted; {not_found} unmatched; "
+        "{below_threshold} below threshold; {failed} failed; "
+        "{duplicate_matches} duplicate catalogue matches".format(
+            threshold=min_observations,
+            **summary,
+        )
+    )
+    return [pdf_path] if image_paths else []
+
+
 __all__ = [
     "plotAllStars",
     "plotAstrometryRaDec",
@@ -1723,6 +2066,7 @@ __all__ = [
     "plotDifferentialEnsemble",
     "plotPhaseFoldedStar",
     "plotQueryLayout",
+    "plotGCVSStarsFromArchive",
     "plotQueriesFromCsv",
     "plotStationLocations",
     "saveBinnedPlots",
@@ -1822,6 +2166,33 @@ def main(argv=None):
         help="CSV mode: write all generated plots to this multipage PDF.",
     )
     arg_parser.add_argument(
+        "--gcvs-pdf-output",
+        metavar="PDF_PATH",
+        help="Create a flattened PDF of GCVS stars with enough archived observations.",
+    )
+    arg_parser.add_argument(
+        "--gcvs-min-observations",
+        type=int,
+        default=1000,
+        metavar="COUNT",
+        help="Minimum observations for each GCVS PDF page (default: 1000).",
+    )
+    arg_parser.add_argument(
+        "--gcvs-match-radius-deg",
+        type=float,
+        default=0.1,
+        metavar="DEGREES",
+        help="Maximum GCVS/catalogue match separation in GCVS PDF mode (default: 0.1).",
+    )
+    arg_parser.add_argument(
+        "--archive-path",
+        default=LIGHT_CURVE_TEMPLATE_PATH,
+        metavar="PATH",
+        help="Per-star photometry archive root (default: {}).".format(
+            LIGHT_CURVE_TEMPLATE_PATH
+        ),
+    )
+    arg_parser.add_argument(
         "--include-station-map",
         action="store_true",
         help="Include a map of contributing stations in generated plots.",
@@ -1860,10 +2231,45 @@ def main(argv=None):
         arg_parser.error("--n-brightest must be greater than zero")
     if args.period_days is not None and args.period_days <= 0:
         arg_parser.error("--period-days must be greater than zero")
+    if args.gcvs_min_observations < 1:
+        arg_parser.error("--gcvs-min-observations must be positive")
+    if not 0.0 < args.gcvs_match_radius_deg <= 180.0:
+        arg_parser.error("--gcvs-match-radius-deg must be greater than 0 and at most 180")
 
     config_path = args.config[0] if args.config else os.path.join(os.getcwd(), ".config")
     config = cr.parse(config_path)
     catalog = Catalog(config)
+
+    if args.gcvs_pdf_output:
+        if args.csv or args.pdf_output:
+            arg_parser.error("--gcvs-pdf-output cannot be combined with --csv or --pdf-output")
+        if any(value is not None for value in (args.ra, args.dec, args.n_references)):
+            arg_parser.error("--gcvs-pdf-output cannot be combined with single-query options")
+        if any(
+            value is not None
+            for value in (
+                args.remote_host,
+                args.remote_port,
+                args.remote_username,
+                args.remote_key,
+                args.remote_known_hosts,
+            )
+        ):
+            arg_parser.error("Remote connection options cannot be used in GCVS PDF mode")
+        output_paths = plotGCVSStarsFromArchive(
+            catalog,
+            args.gcvs_pdf_output,
+            archive_path=args.archive_path,
+            min_observations=args.gcvs_min_observations,
+            match_radius_deg=args.gcvs_match_radius_deg,
+            method=args.method,
+            include_station_map=args.include_station_map,
+        )
+        if output_paths:
+            print("Created flattened GCVS PDF at {}".format(output_paths[0]))
+        else:
+            print("No GCVS stars met the archived-observation threshold.")
+        return output_paths
 
     if args.csv:
         if not args.pdf_output:

@@ -353,6 +353,17 @@ default to `ensemble_mean`. An optional `method` column or function argument
 can override the method. The function returns the PDF path when a PDF is
 generated; `show=True` is required to display figures. In CSV mode,
 `output_dir` is retained for API compatibility but is not used.
+
+`plotGCVSStarsFromArchive(catalog, pdf_path, ...)` creates a flattened PDF
+with one page for each GCVS star that matches a catalogue target in the
+photometry archive and meets the requested observation threshold. Stars with
+periods get folded plots; entries without periods get unfolded plots, with a
+raw-observation fallback if differential plotting is unavailable. The CLI
+option `--gcvs-pdf-output PATH` enables this mode. By default, each page needs
+at least 1,000 observations in `/archive/lightcurves/data/stars/star`; override
+the threshold with `--gcvs-min-observations COUNT`, the archive root with
+`--archive-path PATH`, and the coordinate match radius with
+`--gcvs-match-radius-deg DEGREES`.
 To query the archive through `QueryServer`, supply `host`, `port`, `username`,
 and `key_filename` keyword arguments (and optionally `known_hosts` and
 `passphrase`). The client-side catalogue still resolves reference coordinates;
