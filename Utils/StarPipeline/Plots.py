@@ -1887,10 +1887,10 @@ def _plotGcvsRawLightCurve(
     axis.invert_yaxis()
     axis.set_ylabel("Observed magnitude")
     axis.set_title(
-        "{} — {} archived observations (GCVS {})".format(
+        "{} ({}) — {} archived observations".format(
             query.target_name,
+            gcvs_star.name,
             len(observations),
-            gcvs_star.variability_type or "type unknown",
         )
     )
     axis.grid(True, alpha=0.3)
@@ -2078,7 +2078,10 @@ def plotGCVSStarsFromArchive(
                                 method=selected_method,
                                 output_dir=temp_dir,
                                 output_filename=filename,
-                                target_title=gcvs_star.name,
+                                target_title="{} ({})".format(
+                                    target_name,
+                                    gcvs_star.name,
+                                ),
                                 include_station_map=include_station_map,
                                 gcvs_catalog=gcvs_catalog,
                             )
