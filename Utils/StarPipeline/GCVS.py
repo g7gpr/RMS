@@ -49,6 +49,7 @@ class GCVSStar:
     epoch_jd: Optional[float]
     period_days: Optional[float]
     rise_eclipse_percent: Optional[float]
+    constellation_number: Optional[int] = None
 
 
 def _number(value):
@@ -153,6 +154,11 @@ class GCVS:
                         epoch_jd=_number(fields[8]),
                         period_days=_number(fields[10]),
                         rise_eclipse_percent=rise_eclipse_percent,
+                        constellation_number=(
+                            int(fields[0].strip()[:2])
+                            if fields[0].strip()[:2].isdigit()
+                            else None
+                        ),
                     )
                 )
 

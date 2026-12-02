@@ -394,6 +394,91 @@ def _save_flattened_pdf_page(pdf_writer, image_path):
         plt.close(flattened_figure)
 
 
+_GCVS_CONSTELLATIONS = {
+    1: "And", 2: "Ant", 3: "Aps", 4: "Aqr", 5: "Aql", 6: "Ara",
+    7: "Ari", 8: "Aur", 9: "Boo", 10: "Cae", 11: "Cam", 12: "Cnc",
+    13: "CVn", 14: "CMa", 15: "CMi", 16: "Cap", 17: "Car", 18: "Cas",
+    19: "Cen", 20: "Cep", 21: "Cet", 22: "Cha", 23: "Cir", 24: "Col",
+    25: "Com", 26: "CrA", 27: "CrB", 28: "Crv", 29: "Crt", 30: "Cru",
+    31: "Cyg", 32: "Del", 33: "Dor", 34: "Dra", 35: "Equ", 36: "Eri",
+    37: "For", 38: "Gem", 39: "Gru", 40: "Her", 41: "Hor", 42: "Hya",
+    43: "Hyi", 44: "Ind", 45: "Lac", 46: "Leo", 47: "LMi", 48: "Lep",
+    49: "Lib", 50: "Lup", 51: "Lyn", 52: "Lyr", 53: "Men", 54: "Mic",
+    55: "Mon", 56: "Mus", 57: "Nor", 58: "Oct", 59: "Oph", 60: "Ori",
+    61: "Pav", 62: "Peg", 63: "Per", 64: "Phe", 65: "Pic", 66: "Psc",
+    67: "PsA", 68: "Pup", 69: "Pyx", 70: "Ret", 71: "Sge", 72: "Sgr",
+    73: "Sco", 74: "Scl", 75: "Sct", 76: "Ser", 77: "Sex", 78: "Tau",
+    79: "Tel", 80: "Tri", 81: "TrA", 82: "Tuc", 83: "UMa", 84: "UMi",
+    85: "Vel", 86: "Vir", 87: "Vol", 88: "Vul",
+}
+
+
+def _add_pdf_bookmarks(pdf_writer, sections):
+    """Add expanded constellation/star outline bookmarks to a PdfPages file."""
+    from matplotlib.backends.backend_pdf import Name
+
+    pdf_file = pdf_writer._file
+    root_outline = pdf_file.reserveObject("GCVS outline root")
+    section_refs = [
+        pdf_file.reserveObject("GCVS constellation outline")
+        for _ in sections
+    ]
+    total_items = 0
+
+    for section_index, (section_name, page_entries) in enumerate(sections):
+        section_ref = section_refs[section_index]
+        star_refs = [
+            pdf_file.reserveObject("GCVS star outline")
+            for _ in page_entries
+        ]
+        total_items += 1 + len(star_refs)
+        first_page_ref = pdf_file.pageList[page_entries[0][1]]
+        for index, (star_name, page_index) in enumerate(page_entries):
+            star_outline = {
+                "Title": star_name,
+                "Parent": section_ref,
+                "Dest": [pdf_file.pageList[page_index], Name("Fit")],
+            }
+            if index:
+                star_outline["Prev"] = star_refs[index - 1]
+            if index + 1 < len(star_refs):
+                star_outline["Next"] = star_refs[index + 1]
+            pdf_file.writeObject(star_refs[index], star_outline)
+
+        section_outline = {
+            "Title": section_name,
+            "Parent": root_outline,
+            "First": star_refs[0],
+            "Last": star_refs[-1],
+            "Count": len(star_refs),
+            "Dest": [first_page_ref, Name("Fit")],
+        }
+        if section_index:
+            section_outline["Prev"] = section_refs[section_index - 1]
+        if section_index + 1 < len(section_refs):
+            section_outline["Next"] = section_refs[section_index + 1]
+        pdf_file.writeObject(section_ref, section_outline)
+
+    pdf_file.writeObject(
+        root_outline,
+        {
+            "Type": Name("Outlines"),
+            "First": section_refs[0],
+            "Last": section_refs[-1],
+            "Count": total_items,
+        },
+    )
+    pdf_file.writeObject(
+        pdf_file.rootObject,
+        {
+            "Type": Name("Catalog"),
+            "Pages": pdf_file.pagesObject,
+            "Outlines": root_outline,
+            "PageMode": Name("UseOutlines"),
+        },
+    )
+
+
 def simpleMagnitudeScatterPlot(query, output_dir=DEFAULT_PLOT_DIR):
     """Plot the target's observed magnitudes by station and save the figure.
 
@@ -1829,9 +1914,10 @@ def plotGCVSStarsFromArchive(
 
     Every GCVS coordinate is matched to the nearest star-catalogue entry
     within ``match_radius_deg``. The matched archive light curve is counted,
-    and stars meeting ``min_observations`` are plotted as folded multi-panel
-    plots when they have a usable GCVS period, or unfolded plots otherwise.
-    If differential data cannot be plotted, a raw light-curve page is used.
+    and stars meeting ``min_observations`` with a usable period are plotted as
+    folded multi-panel plots. Pages are grouped by constellation and include
+    nested constellation/star PDF bookmarks. If differential data cannot be
+    plotted, a raw light-curve page is used.
 
     Arguments:
         catalog: [Catalog] Star catalogue used to resolve GCVS positions.
@@ -1891,7 +1977,7 @@ def plotGCVSStarsFromArchive(
     if not positioned_stars:
         raise ValueError("GCVS catalog contains no stars with valid coordinates")
 
-    image_paths = []
+    page_records = []
     seen_catalog_names = set()
     summary = {
         "matched": 0,
@@ -2009,7 +2095,23 @@ def plotGCVSStarsFromArchive(
                                 gcvs_catalog,
                             )
 
-                    image_paths.append(Path(temp_dir) / filename)
+                    constellation_number = getattr(
+                        gcvs_star,
+                        "constellation_number",
+                        None,
+                    )
+                    constellation_name = _GCVS_CONSTELLATIONS.get(
+                        constellation_number,
+                        "Unknown",
+                    )
+                    page_records.append(
+                        (
+                            constellation_number,
+                            constellation_name,
+                            gcvs_star.name,
+                            Path(temp_dir) / filename,
+                        )
+                    )
                     summary["plotted"] += 1
                     print(
                         "Plotted {} ({} observations, GCVS {})".format(
@@ -2035,10 +2137,23 @@ def plotGCVSStarsFromArchive(
                     )
                 )
 
-        if image_paths:
+        if page_records:
+            page_records.sort(
+                key=lambda record: (
+                    record[0] if record[0] in _GCVS_CONSTELLATIONS else 999,
+                    record[2].casefold(),
+                )
+            )
+            sections = []
             with PdfPages(str(pdf_path)) as pdf_writer:
-                for image_path in image_paths:
+                for page_index, (_, constellation_name, star_name, image_path) in enumerate(
+                    page_records
+                ):
                     _save_flattened_pdf_page(pdf_writer, image_path)
+                    if not sections or sections[-1][0] != constellation_name:
+                        sections.append((constellation_name, []))
+                    sections[-1][1].append((star_name, page_index))
+                _add_pdf_bookmarks(pdf_writer, sections)
 
     print(
         "GCVS archive report: {matched} catalogue matches; "
@@ -2051,7 +2166,7 @@ def plotGCVSStarsFromArchive(
             **summary,
         )
     )
-    return [pdf_path] if image_paths else []
+    return [pdf_path] if page_records else []
 
 
 __all__ = [

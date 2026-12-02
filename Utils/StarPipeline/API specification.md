@@ -357,10 +357,12 @@ generated; `show=True` is required to display figures. In CSV mode,
 `plotGCVSStarsFromArchive(catalog, pdf_path, ...)` creates a flattened PDF
 with one page for each GCVS star that matches a catalogue target in the
 photometry archive, has a usable positive period, and meets the requested
-observation threshold. Entries without a usable period are skipped. Periodic
-stars get folded plots, with a raw-observation fallback if differential
-plotting is unavailable. The CLI option `--gcvs-pdf-output PATH` enables this
-mode. By default, each page needs at least 1,000 observations in
+observation threshold. Entries without a usable period are skipped. Pages are
+grouped by constellation, with nested PDF outline bookmarks for each
+constellation and its stars. Periodic stars get folded plots, with a
+raw-observation fallback if differential plotting is unavailable. The CLI
+option `--gcvs-pdf-output PATH` enables this mode. By default, each page needs
+at least 1,000 observations in
 `/archive/lightcurves/data/stars/star`; override the threshold with
 `--gcvs-min-observations COUNT`, the archive root with `--archive-path PATH`,
 and the coordinate match radius with `--gcvs-match-radius-deg DEGREES`.
