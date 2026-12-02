@@ -947,6 +947,7 @@ def plotQueryLayout(
     include_station_map=False,
     plot_all_raw_data=False,
     gcvs_catalog=None,
+    plot_predicted_light_curve=True,
 ):
     """Create and save a raw, differential, magnitude, and astrometry plot.
 
@@ -975,6 +976,8 @@ def plotQueryLayout(
             points.
         gcvs_catalog: [GCVS or None] Optional GCVS catalog to use for the
             expected-magnitude overlay. The default loads ``share/gcvs5.txt``.
+        plot_predicted_light_curve: [bool] Whether to overlay the GCVS
+            estimated light curve.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -1095,46 +1098,48 @@ def plotQueryLayout(
     )
     raw_axis.invert_yaxis()
     raw_axis.grid(True, alpha=0.3)
-    try:
-        gcvs_catalog = (
-            gcvs_catalog if gcvs_catalog is not None else _default_gcvs_catalog()
-        )
-        expected_magnitudes = gcvs_catalog.expectedMagnitude(
-            query.target_ra,
-            query.target_dec,
-            fold_epoch + np.linspace(-1.0, 1.0, 1001) * period_days,
-        )
-    except FileNotFoundError:
-        raw_axis.text(
-            0.99,
-            0.98,
-            "GCVS catalog unavailable",
-            transform=raw_axis.transAxes,
-            ha="right",
-            va="top",
-            fontsize="small",
-        )
-    except (LookupError, ValueError) as error:
-        raw_axis.text(
-            0.99,
-            0.98,
-            "GCVS prediction unavailable: {}".format(error),
-            transform=raw_axis.transAxes,
-            ha="right",
-            va="top",
-            fontsize="x-small",
-        )
-    else:
-        raw_axis.plot(
-            np.linspace(-1.0, 1.0, len(expected_magnitudes)),
-            expected_magnitudes,
-            color="tab:purple",
-            linewidth=1.2,
-            label="GCVS estimate ({})".format(gcvs_catalog.nearestStar(
+    if plot_predicted_light_curve:
+        try:
+            gcvs_catalog = (
+                gcvs_catalog if gcvs_catalog is not None else _default_gcvs_catalog()
+            )
+            expected_magnitudes = gcvs_catalog.expectedMagnitude(
                 query.target_ra,
                 query.target_dec,
-            ).name),
-        )
+                fold_epoch + np.linspace(-1.0, 1.0, 1001) * period_days,
+            )
+        except FileNotFoundError:
+            raw_axis.text(
+                0.99,
+                0.98,
+                "GCVS catalog unavailable",
+                transform=raw_axis.transAxes,
+                ha="right",
+                va="top",
+                fontsize="small",
+            )
+        except (LookupError, ValueError) as error:
+            raw_axis.text(
+                0.99,
+                0.98,
+                "GCVS prediction unavailable: {}".format(error),
+                transform=raw_axis.transAxes,
+                ha="right",
+                va="top",
+                fontsize="x-small",
+            )
+        else:
+            gcvs_star = gcvs_catalog.nearestStar(
+                query.target_ra,
+                query.target_dec,
+            )
+            raw_axis.plot(
+                np.linspace(-1.0, 1.0, len(expected_magnitudes)),
+                expected_magnitudes,
+                color="tab:purple",
+                linewidth=1.2,
+                label="GCVS estimate ({})".format(gcvs_star.name),
+            )
     raw_axis.legend(fontsize="small")
 
     differential_central = (

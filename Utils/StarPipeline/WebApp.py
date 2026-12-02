@@ -127,6 +127,7 @@ _HTML = """<!doctype html>
     <label><input id="include-station-map" type="checkbox"> Include station locations map</label>
     <label><input id="include-data-archive" type="checkbox"> Include downloadable JSON data archive (.tar.bz2)</label>
     <label><input id="plot-all-raw-data" type="checkbox"> Plot used observations in the top panel</label>
+    <label><input id="plot-predicted-light-curve" type="checkbox" checked> Plot predicted light curve (GCVS)</label>
     <label><input id="use-all-observations" type="checkbox"> Use all observations</label>
     <button id="run-query" type="button">Run query</button>
   </section>
@@ -370,6 +371,7 @@ $('run-query').addEventListener('click', async () => {
       include_station_map: $('include-station-map').checked,
       include_data_archive: $('include-data-archive').checked,
       plot_all_raw_data: $('plot-all-raw-data').checked,
+      plot_predicted_light_curve: $('plot-predicted-light-curve').checked,
       use_all_observations: $('use-all-observations').checked
     });
     if (requestId !== targetRequestId || selectedTarget !== target) return;
@@ -780,6 +782,10 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                     include_station_map = data.get("include_station_map", False)
                     include_data_archive = data.get("include_data_archive", False)
                     plot_all_raw_data = data.get("plot_all_raw_data", False)
+                    plot_predicted_light_curve = data.get(
+                        "plot_predicted_light_curve",
+                        True,
+                    )
                     use_all_observations = data.get("use_all_observations", False)
                     if period_days is not None and (
                         not math.isfinite(period_days) or period_days <= 0
@@ -791,6 +797,10 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         raise ValueError("include_data_archive must be a boolean")
                     if not isinstance(plot_all_raw_data, bool):
                         raise ValueError("plot_all_raw_data must be a boolean")
+                    if not isinstance(plot_predicted_light_curve, bool):
+                        raise ValueError(
+                            "plot_predicted_light_curve must be a boolean"
+                        )
                     if not isinstance(use_all_observations, bool):
                         raise ValueError("use_all_observations must be a boolean")
                     if (
@@ -866,6 +876,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                         "include_station_map": include_station_map,
                         "include_data_archive": include_data_archive,
                         "plot_all_raw_data": plot_all_raw_data,
+                        "plot_predicted_light_curve": plot_predicted_light_curve,
                         "use_all_observations": use_all_observations,
                         "plot_path": str(plot_path),
                         "data_path": str(data_path) if data_path is not None else None,
@@ -891,6 +902,7 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                             profile_path,
                             jobs,
                             jobs_lock,
+                            plot_predicted_light_curve,
                         ),
                         daemon=True,
                     )
@@ -926,6 +938,7 @@ def _run_query(
     profile_path,
     jobs,
     jobs_lock,
+    plot_predicted_light_curve=True,
 ):
     """Generate the plot for one background job and update its status."""
     with jobs_lock:
@@ -959,6 +972,7 @@ def _run_query(
                     phase_bins=phase_bins,
                     include_station_map=include_station_map,
                     plot_all_raw_data=plot_all_raw_data,
+                    plot_predicted_light_curve=plot_predicted_light_curve,
                     output_dir=plot_path.parent,
                     output_filename=plot_path.name,
                 )
@@ -981,6 +995,7 @@ def _run_query(
                 "phase_bins": phase_bins,
                 "include_data_archive": include_data_archive,
                 "plot_all_raw_data": plot_all_raw_data,
+                "plot_predicted_light_curve": plot_predicted_light_curve,
                 "use_all_observations": use_all_observations,
                 "max_observations": None if use_all_observations else 100_000,
                 "timings": stage_timings,

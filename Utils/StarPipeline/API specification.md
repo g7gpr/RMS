@@ -364,7 +364,9 @@ The WebApp also provides a known-variable-star dropdown backed by
 catalogue at its listed coordinates, selects the nearest catalogue candidate
 by default, and fills in its listed period. Manually entered coordinates
 continue to default to the brightest candidate. Invalid CSV rows are omitted
-from the dropdown; manual coordinate entry remains available.
+from the dropdown; manual coordinate entry remains available. The query
+settings include a checked-by-default option to show the estimated GCVS
+light curve on folded plots; uncheck it to omit the prediction.
 
 The `Plots.py` command-line interface supports single-query and CSV modes.
 Single-query mode takes `--ra`, `--dec`, and `--n-references`; CSV mode uses
