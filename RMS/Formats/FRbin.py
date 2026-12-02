@@ -167,54 +167,41 @@ def read(dir_path, filename):
 
     """
     if filename[:2] == "FR":
-        file_path = os.path.join(dir_path, filename)
+        fid = open(os.path.join(dir_path, filename), "rb")
     else:
-        file_path = os.path.join(dir_path, "FR_" + filename + ".bin")
+        fid = open(os.path.join(dir_path, "FR_" + filename + ".bin"), "rb")
 
     fr = fr_struct()
 
-    # Read the file in a with block, so it is closed even if it is truncated and the reading fails
-    with open(file_path, "rb") as fid:
+    fr.lines = np.fromfile(fid, dtype=np.uint32, count=1)[0]
 
-        # Number of lines (detections) in the file
-        fr.lines = np.fromfile(fid, dtype=np.uint32, count=1)[0]
+    for i in range(fr.lines):
+        frameNum = np.fromfile(fid, dtype=np.uint32, count=1)[0]
+        yc = []
+        xc = []
+        t = []
+        size = []
+        frames = []
 
-        # Every line has its number of frames, then the centre, time, size and cutout of every frame
-        for i in range(fr.lines):
-            frameNum = np.fromfile(fid, dtype=np.uint32, count=1)[0]
-            yc = []
-            xc = []
-            t = []
-            size = []
-            frames = []
+        for z in range(frameNum):
+            yc.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
+            xc.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
+            t.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
+            size.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
+            frames.append(np.reshape(np.fromfile(fid, dtype=np.uint8, count=size[-1]**2), (size[-1], size[-1])))
 
-            for z in range(frameNum):
-                yc.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
-                xc.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
-                t.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
-                size.append(int(np.fromfile(fid, dtype=np.uint32, count=1)[0]))
-                frames.append(np.reshape(np.fromfile(fid, dtype=np.uint8, count=size[-1]**2), (size[-1], size[-1])))
-
-            fr.frameNum.append(frameNum)
-            fr.yc.append(yc)
-            fr.xc.append(xc)
-            fr.t.append(t)
-            fr.size.append(size)
-            fr.frames.append(frames)
+        fr.frameNum.append(frameNum)
+        fr.yc.append(yc)
+        fr.xc.append(xc)
+        fr.t.append(t)
+        fr.size.append(size)
+        fr.frames.append(frames)
 
     return fr
 
 
 def write(fr, dir_path, filename):
     """ Write FR*.bin structure to a file in specified directory.
-
-    Arguments:
-        fr: [fr_struct instance] The FR structure, e.g. as returned by read().
-        dir_path: [str] Path to the directory where the file will be written.
-        filename: [str] Name of the FR*.bin file (either with the FR prefix and the .bin suffix, or without).
-
-    Return:
-        None
     """
 
     if filename[:2] == "FR":
@@ -222,20 +209,19 @@ def write(fr, dir_path, filename):
     else:
         file = os.path.join(dir_path, "FR_" + filename + ".bin")
 
-    # The per-line values are lists of lists, as read() builds them, indexed [line][frame]
+    file = os.path.join()
     with open(file, "wb") as fid:
         fid.write(struct.pack('I', fr.lines))
 
-        # Write every line in the layout read() expects
         for i in range(fr.lines):
             fid.write(struct.pack('I', fr.frameNum[i]))
 
             for z in range(fr.frameNum[i]):
-                fid.write(struct.pack('I', fr.yc[i][z]))
-                fid.write(struct.pack('I', fr.xc[i][z]))
-                fid.write(struct.pack('I', fr.t[i][z]))
-                fid.write(struct.pack('I', fr.size[i][z]))
-                np.asarray(fr.frames[i][z], dtype=np.uint8).tofile(fid)
+                fid.write(struct.pack('I', fr.yc[i, z]))
+                fid.write(struct.pack('I', fr.xc[i, z]))
+                fid.write(struct.pack('I', fr.t[i, z]))
+                fid.write(struct.pack('I', fr.size[i, z]))
+                fr.frames[i, z].tofile(fid)
 
 
 def writeArray(arr, dir_path, filename):

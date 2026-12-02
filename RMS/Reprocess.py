@@ -5,7 +5,6 @@ from __future__ import print_function, division, absolute_import
 
 
 import os
-import errno
 import glob
 import json
 import collections
@@ -998,14 +997,8 @@ def processFramesFiles(config, cutoff_utc=None):
                 continue
             try:
                 os.rmdir(root)  # succeeds only if empty
-            except OSError as e:
-
-                # A directory that still has files is expected and kept; any other failure (e.g. no
-                #   permission) leaves frame directories behind for good, so it is logged as a warning
-                if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                    log.debug("Frame directory not empty, kept: %s", root)
-                else:
-                    log.warning("Could not remove the frame directory %s: %s", root, e)
+            except OSError:
+                pass
 
     return archive_paths
 

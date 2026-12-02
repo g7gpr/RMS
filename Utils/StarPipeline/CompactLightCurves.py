@@ -1,0 +1,296 @@
+"""Incrementally compact per-session StarPipeline data across stations.
+
+Raw session files remain authoritative and are never removed. Compacted chunks
+and their manifests are published atomically so queries can safely read both
+compacted and not-yet-compacted observations.
+"""
+
+import argparse
+import datetime
+import fcntl
+import json
+import logging
+import os
+import tempfile
+import uuid
+from pathlib import Path
+
+import numpy as np
+
+from RMS.Astrometry.Conversions import datetime2JD
+
+
+_LOG = logging.getLogger(__name__)
+_FORMAT_VERSION = 2
+_COMPACTION_DIR = ".compacted"
+
+
+def _session_metadata(filename):
+    parts = filename.stem.split("_")
+    if len(parts) == 9:
+        if parts[1] in {"000", "001"}:
+            date_str, time_str, usec_str = parts[2:5]
+        elif parts[0] in {"000", "001"}:
+            date_str, time_str, usec_str = parts[2:5]
+        else:
+            raise ValueError(f"Unsupported observation filename: {filename}")
+    elif len(parts) == 8:
+        date_str, time_str, usec_str = parts[1:4]
+    else:
+        raise ValueError(f"Unexpected observation filename format: {filename}")
+
+    session_date = datetime.datetime.strptime(
+        f"{date_str}_{time_str}_{usec_str}",
+        "%Y%m%d_%H%M%S_%f",
+    )
+    return session_date.year, datetime2JD(session_date)
+
+
+def _atomic_write_json(filename, data):
+    filename.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=filename.parent,
+            prefix=f".{filename.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(data, temporary_file, separators=(",", ":"), sort_keys=True)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(str(temporary_path), str(filename))
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _atomic_write_chunk(filename, observations, source_ids, session_start_jd):
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w+b",
+            dir=filename.parent,
+            prefix=f".{filename.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            np.savez_compressed(
+                temporary_file,
+                observations=observations,
+                source_ids=source_ids,
+                session_start_jd=session_start_jd,
+            )
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(str(temporary_path), str(filename))
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _read_manifest(manifest_path):
+    if not manifest_path.exists():
+        return {
+            "format_version": _FORMAT_VERSION,
+            "source_files": [],
+            "chunks": [],
+        }
+    with manifest_path.open("r", encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
+    if (
+        manifest.get("format_version") != _FORMAT_VERSION
+        or not isinstance(manifest.get("source_files"), list)
+        or not isinstance(manifest.get("chunks"), list)
+    ):
+        raise ValueError(f"Unsupported or invalid compaction manifest: {manifest_path}")
+    return manifest
+
+
+def _safe_source_id(path, station_dir):
+    relative = path.relative_to(station_dir)
+    if any(part.startswith(".") for part in relative.parts):
+        return None
+    return (Path(station_dir.name) / relative).as_posix()
+
+
+def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
+    compact_dir = star_dir / _COMPACTION_DIR / str(year)
+    manifest_path = compact_dir / "manifest.json"
+    if dry_run:
+        manifest = _read_manifest(manifest_path)
+        completed_sources = set(manifest["source_files"])
+        pending = [
+            (source_id, path)
+            for source_id, path in source_files
+            if source_id not in completed_sources
+        ]
+        if not pending or (manifest["chunks"] and len(pending) < min_new_files):
+            return 0
+        _LOG.info(
+            "%s/%s: would compact %d new session files",
+            star_dir.name,
+            year,
+            len(pending),
+        )
+        return len(pending)
+
+    compact_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = compact_dir / "manifest.lock"
+    with lock_path.open("a+b") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        manifest = _read_manifest(manifest_path)
+        completed_sources = set(manifest["source_files"])
+        pending = [
+            (source_id, path)
+            for source_id, path in source_files
+            if source_id not in completed_sources
+        ]
+
+        if not pending or (manifest["chunks"] and len(pending) < min_new_files):
+            return 0
+
+        from Utils.StarPipeline.Query import Query
+
+        observation_arrays = []
+        source_id_arrays = []
+        session_start_arrays = []
+        for source_id, source_path in pending:
+            observations = Query.loadObservationFile(source_path)
+            _, session_start = _session_metadata(source_path)
+            observation_arrays.append(observations)
+            source_id_arrays.append(
+                np.full(len(observations), source_id, dtype=f"<U{max(1, len(source_id))}")
+            )
+            session_start_arrays.append(
+                np.full(len(observations), session_start, dtype=np.float64)
+            )
+
+        observations = (
+            np.concatenate(observation_arrays)
+            if observation_arrays
+            else np.empty(0, dtype=Query.OBSERVATION_DTYPE)
+        )
+        source_ids = (
+            np.concatenate(source_id_arrays)
+            if source_id_arrays
+            else np.empty(0, dtype="<U1")
+        )
+        session_start_jd = (
+            np.concatenate(session_start_arrays)
+            if session_start_arrays
+            else np.empty(0, dtype=np.float64)
+        )
+
+        chunk_name = f"chunk_{uuid.uuid4().hex}.npz"
+        _atomic_write_chunk(
+            compact_dir / chunk_name,
+            observations,
+            source_ids,
+            session_start_jd,
+        )
+        manifest["format_version"] = _FORMAT_VERSION
+        manifest["source_files"] = sorted(completed_sources | {source_id for source_id, _ in pending})
+        manifest["chunks"].append({
+            "file": chunk_name,
+            "source_files": [source_id for source_id, _ in pending],
+            "observation_count": len(observations),
+        })
+        manifest["year"] = year
+        _atomic_write_json(manifest_path, manifest)
+
+        _LOG.info(
+            "%s/%s: compacted %d session files into %s (%d observations)",
+            star_dir.name,
+            year,
+            len(pending),
+            chunk_name,
+            len(observations),
+        )
+        return len(pending)
+
+
+def compactArchive(archive_root, min_new_files=10, dry_run=False):
+    """Compact new source files by star and session-start year.
+
+    The first compaction for a year includes all available source sessions.
+    Later compactions run when at least ``min_new_files`` un-compacted sessions
+    are available across all stations observing that star. Smaller pending
+    sets remain readable as raw files.
+    """
+    archive_root = Path(archive_root).expanduser()
+    if not archive_root.is_dir():
+        raise NotADirectoryError(f"Light-curve archive root does not exist: {archive_root}")
+    if isinstance(min_new_files, bool) or not isinstance(min_new_files, int) or min_new_files < 1:
+        raise ValueError("min_new_files must be a positive integer")
+
+    compacted_files = 0
+    star_dirs = sorted(path for path in archive_root.iterdir() if path.is_dir() and not path.name.startswith("."))
+    try:
+        from tqdm import tqdm
+
+        star_dirs = tqdm(star_dirs, desc="Compacting stars")
+    except ImportError:
+        pass
+
+    for star_dir in star_dirs:
+        station_dirs = sorted(
+            path
+            for path in star_dir.iterdir()
+            if path.is_dir() and not path.name.startswith(".")
+        )
+        by_year = {}
+        for station_dir in station_dirs:
+            for filename in station_dir.rglob("*.npy"):
+                source_id = _safe_source_id(filename, station_dir)
+                if source_id is None:
+                    continue
+                year, _ = _session_metadata(filename)
+                by_year.setdefault(year, []).append((source_id, filename))
+        for year, source_files in sorted(by_year.items()):
+            compacted_files += _compact_year(
+                star_dir,
+                year,
+                sorted(source_files),
+                min_new_files,
+                dry_run,
+            )
+
+    return compacted_files
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--archive-root",
+        default="/archive/lightcurves/data/stars/star",
+        help="Per-star light-curve archive root",
+    )
+    parser.add_argument(
+        "--min-new-files",
+        type=int,
+        default=10,
+        help="Minimum new session files per star/year before adding a chunk",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report compaction work without reading or writing observation arrays",
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    compacted_files = compactArchive(
+        args.archive_root,
+        min_new_files=args.min_new_files,
+        dry_run=args.dry_run,
+    )
+    _LOG.info("%d source session files selected for compaction", compacted_files)
+
+
+if __name__ == "__main__":
+    main()
