@@ -1898,6 +1898,7 @@ def plotGCVSStarsFromArchive(
         "above_threshold": 0,
         "plotted": 0,
         "not_found": 0,
+        "no_period": 0,
         "below_threshold": 0,
         "failed": 0,
         "duplicate_matches": 0,
@@ -1918,6 +1919,19 @@ def plotGCVSStarsFromArchive(
                 candidate = min(candidates, key=lambda match: match[4])
                 target_name = candidate[0]
                 summary["matched"] += 1
+                if (
+                    gcvs_star.period_days is None
+                    or not math.isfinite(float(gcvs_star.period_days))
+                    or gcvs_star.period_days <= 0
+                ):
+                    summary["no_period"] += 1
+                    print(
+                        "Skipped {} (GCVS {}): no usable period".format(
+                            target_name,
+                            gcvs_star.name,
+                        )
+                    )
+                    continue
                 if target_name in seen_catalog_names:
                     summary["duplicate_matches"] += 1
                     continue
@@ -1970,7 +1984,7 @@ def plotGCVSStarsFromArchive(
                             filename,
                             gcvs_catalog,
                         )
-                    elif gcvs_star.period_days is not None and gcvs_star.period_days > 0:
+                    else:
                         try:
                             figure = plotQueryLayout(
                                 query,
@@ -1981,26 +1995,6 @@ def plotGCVSStarsFromArchive(
                                 target_title=gcvs_star.name,
                                 include_station_map=include_station_map,
                                 gcvs_catalog=gcvs_catalog,
-                            )
-                        except RuntimeError as error:
-                            print(
-                                "{}: differential plot unavailable ({}); "
-                                "using raw light curve".format(target_name, error)
-                            )
-                            figure = _plotGcvsRawLightCurve(
-                                query,
-                                gcvs_star,
-                                temp_dir,
-                                filename,
-                                gcvs_catalog,
-                            )
-                    else:
-                        try:
-                            figure = plotUnfoldedDifferential(
-                                query,
-                                method=selected_method,
-                                output_dir=temp_dir,
-                                output_filename=filename,
                             )
                         except RuntimeError as error:
                             print(
@@ -2049,7 +2043,8 @@ def plotGCVSStarsFromArchive(
     print(
         "GCVS archive report: {matched} catalogue matches; "
         "{above_threshold} at/above {threshold} observations; "
-        "{plotted} plotted; {not_found} unmatched; "
+        "{plotted} plotted; {no_period} skipped without usable periods; "
+        "{not_found} unmatched; "
         "{below_threshold} below threshold; {failed} failed; "
         "{duplicate_matches} duplicate catalogue matches".format(
             threshold=min_observations,
