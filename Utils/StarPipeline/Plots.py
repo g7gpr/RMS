@@ -30,6 +30,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.collections import LineCollection
 
 import RMS.ConfigReader as cr
+from Utils.StarPipeline.GCVS import GCVS
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.QueryClient import QueryRemote
 from Utils.StarPipeline.LightCurves import encodeOffsetGnomonic
@@ -44,6 +45,11 @@ WORLD_COASTLINE_GEOJSON_URL = (
     "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
     "master/geojson/ne_110m_coastline.geojson"
 )
+
+
+@lru_cache(maxsize=1)
+def _default_gcvs_catalog():
+    return GCVS()
 
 
 @lru_cache(maxsize=1)
@@ -940,6 +946,7 @@ def plotQueryLayout(
     target_title=None,
     include_station_map=False,
     plot_all_raw_data=False,
+    gcvs_catalog=None,
 ):
     """Create and save a raw, differential, magnitude, and astrometry plot.
 
@@ -966,6 +973,8 @@ def plotQueryLayout(
         plot_all_raw_data: [bool] If true, draw every target observation in the
             raw phase panel. Otherwise draw a random sample of at most 1,000
             points.
+        gcvs_catalog: [GCVS or None] Optional GCVS catalog to use for the
+            expected-magnitude overlay. The default loads ``share/gcvs5.txt``.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -1086,6 +1095,46 @@ def plotQueryLayout(
     )
     raw_axis.invert_yaxis()
     raw_axis.grid(True, alpha=0.3)
+    try:
+        gcvs_catalog = (
+            gcvs_catalog if gcvs_catalog is not None else _default_gcvs_catalog()
+        )
+        expected_magnitudes = gcvs_catalog.expectedMagnitude(
+            query.target_ra,
+            query.target_dec,
+            fold_epoch + np.linspace(-1.0, 1.0, 1001) * period_days,
+        )
+    except FileNotFoundError:
+        raw_axis.text(
+            0.99,
+            0.98,
+            "GCVS catalog unavailable",
+            transform=raw_axis.transAxes,
+            ha="right",
+            va="top",
+            fontsize="small",
+        )
+    except (LookupError, ValueError) as error:
+        raw_axis.text(
+            0.99,
+            0.98,
+            "GCVS prediction unavailable: {}".format(error),
+            transform=raw_axis.transAxes,
+            ha="right",
+            va="top",
+            fontsize="x-small",
+        )
+    else:
+        raw_axis.plot(
+            np.linspace(-1.0, 1.0, len(expected_magnitudes)),
+            expected_magnitudes,
+            color="tab:purple",
+            linewidth=1.2,
+            label="GCVS estimate ({})".format(gcvs_catalog.nearestStar(
+                query.target_ra,
+                query.target_dec,
+            ).name),
+        )
     raw_axis.legend(fontsize="small")
 
     differential_central = (

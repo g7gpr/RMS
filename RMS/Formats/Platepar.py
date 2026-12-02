@@ -1313,7 +1313,7 @@ class Platepar(object):
         # Record the pointing fit
         self.recordFit(pointing=True, fit_by=fit_by)
 
-    def fitPointingNN(self, jd, img_stars, catalog_stars, fixed_scale=True, fit_by='fitPointingNN'):
+    def     fitPointingNN(self, jd, img_stars, catalog_stars, fixed_scale=True, fit_by='fitPointingNN'):
         """Fit pointing parameters using nearest-neighbor cost function in pixel space.
 
         Unlike fitPointing() which requires pre-matched star pairs, this method finds the

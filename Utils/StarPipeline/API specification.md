@@ -313,10 +313,21 @@ centred on the target (degrees), and the target's observed Xi/Eta positions
 (arcseconds). In the magnitude comparison, star names are on the horizontal
 axis, ordered by decreasing magnitude, and magnitudes decrease upwards. The
 ensemble-mean differential curve is centred on its data mean rather than on
-zero. Set `include_station_map=True` to add a full-width world map of
+zero. The raw phase panel also overlays an estimated GCVS magnitude curve when
+the target matches a GCVS entry with usable period, epoch, and magnitude
+extrema. The estimate uses a piecewise approximation based on the GCVS
+rise/eclipse duration and variability type; it is not a fitted light curve,
+and differences in photometric band can affect the comparison. Set
+`include_station_map=True` to add a full-width world map of
 contributing stations at the bottom. It returns the Matplotlib figure and
 leaves it open; callers that do not need it should close it. Plotting is
 headless by default.
+
+`Utils.StarPipeline.GCVS.GCVS` reads the pipe-delimited `share/gcvs5.txt`
+catalog. `expectedMagnitude(ra, dec, jd)` matches the nearest entry by
+great-circle separation (0.1 degrees by default) and returns an estimated
+magnitude for a Julian date or array of dates. Entries with missing or
+flagged magnitude extrema, epoch, or period cannot produce an estimate.
 
 `plotStationLocations(station_names, axis=None, ...)` plots station longitude
 and latitude on a low-resolution Natural Earth coastal outline. It returns the
