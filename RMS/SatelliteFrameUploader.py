@@ -330,6 +330,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
                 current_time = time.monotonic()
                 if current_time >= next_url_check:
                     next_url_check = current_time + URL_CHECK_INTERVAL_SECONDS
+                    log.info("Checking for an updated display.json")
                     self._refreshJsonFile(json_path)
 
                 current_tle_mtime = os.path.getmtime(json_path)
@@ -388,6 +389,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
                         if not image_paths:
                             continue
 
+                        log.info("Detected satellite transit for NORAD %s", norad)
                         satellite_dir, _ = _collectTransitFrames(
                             self.config.data_dir, norad, image_paths)
 
@@ -414,6 +416,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         startParentWatch(self.parent_pid, "SatelliteFrameUploader", self.exit)
 
         try:
+            log.info("SatelliteFrameUploader started")
             self._runMonitor()
         except KeyboardInterrupt:
             log.info("SatelliteFrameUploader received interrupt signal")
