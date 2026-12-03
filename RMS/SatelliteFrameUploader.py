@@ -1,0 +1,335 @@
+"""Find saved frames containing satellite transits and queue them for upload."""
+
+from __future__ import print_function, division, absolute_import
+
+import datetime
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import multiprocessing
+
+import numpy as np
+
+from RMS.Astrometry.ApplyAstrometry import xyToRaDecPP
+from RMS.Astrometry.Conversions import datetime2JD
+from RMS.Formats.Platepar import Platepar
+from RMS.Logger import getLogger, getLoggingQueue, initChildProcess
+from RMS.Misc import AtomicFlag, exitIfParentGone, setParentDeathSignal, startParentWatch
+from RMS.Routines.SatellitePositions import (
+    SKYFIELD_AVAILABLE,
+    SatellitePredictor,
+    loadRobustTLEs,
+)
+
+log = getLogger("rmslogger")
+
+UTC = datetime.timezone.utc
+UNIX_EPOCH_JD = 2440587.5
+SCAN_WINDOW_SECONDS = 10 * 60
+SCAN_INTERVAL_SECONDS = 10
+STATE_MAX_AGE_SECONDS = 2 * 24 * 60 * 60
+RAW_FRAME_BLOCK_SIZE = 10
+
+
+def _readWatchTLEs(json_path):
+    """Load Skyfield satellites and their source NORAD IDs from the JSON watchlist."""
+
+    with open(json_path, "r") as f:
+        document = json.load(f)
+
+    records = []
+    for item in document.get("watch", []):
+        tle = item.get("tle")
+        if not isinstance(tle, dict):
+            continue
+
+        line1 = str(tle.get("line1", "")).strip()
+        line2 = str(tle.get("line2", "")).strip()
+        if not (line1.startswith("1 ") and line2.startswith("2 ")
+                and len(line1) >= 60 and len(line2) >= 60):
+            continue
+
+        name = str(item.get("name") or item.get("norad") or "Unknown satellite")
+        records.append((name.replace("\n", " ").strip(), item.get("norad"), line1, line2))
+
+    if not records:
+        raise ValueError("JSON watchlist contains no complete TLE pairs")
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".tle", delete=False) as tle_file:
+        tle_path = tle_file.name
+        for name, _, line1, line2 in records:
+            tle_file.write("{}\n{}\n{}\n".format(name, line1, line2))
+
+    try:
+        satellites = loadRobustTLEs(tle_path)
+    finally:
+        os.remove(tle_path)
+
+    norad_by_name = {name: norad for name, norad, _, _ in records}
+    return satellites, norad_by_name
+
+
+def _frameDirectory(frame_root, dt):
+    year_day = dt.strftime("%Y%m%d-%j")
+    return os.path.join(frame_root, dt.strftime("%Y"), year_day,
+                        "{}_{:02d}".format(year_day, dt.hour))
+
+
+def _findRecentFrames(config, now):
+    """Return timestamped frame paths from the most recent saved-frame window."""
+
+    frame_root = os.path.abspath(os.path.expanduser(
+        os.path.join(config.data_dir, config.frame_dir)))
+    station_id = re.escape(str(config.stationID).zfill(3))
+    filename_re = re.compile(
+        r"^{}_([0-9]{{8}})_([0-9]{{6}})_([0-9]{{3}})_[dn]\.(?:jpg|png)$".format(station_id),
+        re.IGNORECASE)
+
+    # RawFrameSaver writes blocks of frames, so scan the current and previous two hours.
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    hour_dirs = [
+        _frameDirectory(frame_root, hour - datetime.timedelta(hours=i))
+        for i in range(3)
+    ]
+
+    candidates = []
+    for directory in hour_dirs:
+        try:
+            filenames = os.listdir(directory)
+        except FileNotFoundError:
+            continue
+
+        for filename in filenames:
+            match = filename_re.fullmatch(filename)
+            if match is None:
+                continue
+            timestamp = datetime.datetime.strptime(
+                "".join(match.groups()), "%Y%m%d%H%M%S%f").replace(tzinfo=UTC)
+            candidates.append((timestamp.timestamp(), os.path.join(directory, filename)))
+
+    if not candidates:
+        return []
+
+    latest = max(timestamp for timestamp, _ in candidates)
+    cutoff = latest - SCAN_WINDOW_SECONDS
+    return sorted(
+        ((timestamp, path) for timestamp, path in candidates if timestamp >= cutoff),
+        key=lambda item: item[0])
+
+
+def _fovPolygon(platepar, jd):
+    width = platepar.X_res
+    height = platepar.Y_res
+    edges = [
+        ((0, 0), (width, 0)),
+        ((width, 0), (width, height)),
+        ((width, height), (0, height)),
+        ((0, height), (0, 0)),
+    ]
+
+    polygon = []
+    for (x0, y0), (x1, y1) in edges:
+        xs = np.linspace(x0, x1, 10, endpoint=False)
+        ys = np.linspace(y0, y1, 10, endpoint=False)
+        _, ras, decs, _ = xyToRaDecPP(
+            [jd] * len(xs), xs, ys, [1] * len(xs), platepar,
+            jd_time=True, extinction_correction=False)
+        polygon.extend(zip(ras, decs))
+
+    return polygon
+
+
+def _loadState(path):
+    try:
+        with open(path, "r") as f:
+            events = json.load(f)
+        if not isinstance(events, list):
+            raise ValueError("satellite capture state must be a list")
+        cutoff = time.time() - STATE_MAX_AGE_SECONDS
+        return [event for event in events if float(event.get("end", 0)) >= cutoff]
+    except FileNotFoundError:
+        return []
+
+
+def _saveState(path, events):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary_path = tempfile.mkstemp(prefix=".satellite_upload_", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(events, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
+
+
+def _collectTransitFrames(data_dir, norad, image_paths):
+    """Copy transit images into the satellite-specific capture directory."""
+
+    satellite_dir = os.path.join(
+        os.path.abspath(os.path.expanduser(data_dir)),
+        "tle_captures", str(int(norad)).zfill(7))
+    os.makedirs(satellite_dir, exist_ok=True)
+
+    destinations = []
+    for path in image_paths:
+        destination = os.path.join(satellite_dir, os.path.basename(path))
+        if not os.path.exists(destination):
+            shutil.copy2(path, destination)
+        destinations.append(destination)
+
+    return satellite_dir, destinations
+
+
+class SatelliteFrameUploader(multiprocessing.Process):
+    """Monitor completed satellite transits and collect their saved images locally."""
+
+    def __init__(self, config):
+        super(SatelliteFrameUploader, self).__init__()
+        self.config = config
+        self.exit = AtomicFlag()
+        self.logging_queue = getLoggingQueue()
+        self.parent_pid = os.getpid()
+
+    def stop(self, timeout=30):
+        self.exit.set()
+        self.join(timeout)
+        if self.is_alive():
+            log.warning("SatelliteFrameUploader did not stop in %d seconds; terminating", timeout)
+            self.terminate()
+            self.join(5)
+
+    def _resolveJsonPath(self):
+        data_dir = os.path.abspath(os.path.expanduser(self.config.data_dir))
+        tle_dir = os.path.expanduser(self.config.tle_dir)
+        if os.path.isabs(tle_dir):
+            raise ValueError("tle_dir must be a directory relative to data_dir")
+
+        tle_root = os.path.abspath(os.path.join(data_dir, tle_dir))
+        if os.path.commonpath((data_dir, tle_root)) != data_dir:
+            raise ValueError("tle_dir must be inside data_dir")
+
+        json_file = os.path.expanduser(self.config.satellite_json_file)
+        if os.path.isabs(json_file):
+            raise ValueError("satellite_json_file must be a path relative to tle_dir")
+
+        json_path = os.path.abspath(os.path.join(tle_root, json_file))
+        if os.path.commonpath((tle_root, json_path)) != tle_root:
+            raise ValueError("satellite_json_file must be inside tle_dir")
+        return json_path
+
+    def _runMonitor(self):
+        json_path = self._resolveJsonPath()
+        platepar_path = os.path.join(self.config.config_file_path, self.config.platepar_name)
+        state_path = os.path.abspath(os.path.expanduser(
+            os.path.join(self.config.data_dir, "satellite_capture_state.json")))
+
+        if not SKYFIELD_AVAILABLE:
+            raise RuntimeError("Skyfield is required for satellite frame uploads")
+
+        platepar = Platepar()
+        platepar.read(platepar_path, use_flat=False)
+        satellites = []
+        norad_by_name = {}
+        tle_mtime = None
+        platepar_mtime = os.path.getmtime(platepar_path)
+        events = _loadState(state_path)
+        latest_scanned_frame = None
+
+        while not self.exit.is_set():
+            try:
+                current_tle_mtime = os.path.getmtime(json_path)
+                current_platepar_mtime = os.path.getmtime(platepar_path)
+                if current_tle_mtime != tle_mtime:
+                    satellites, norad_by_name = _readWatchTLEs(json_path)
+                    tle_mtime = current_tle_mtime
+                    log.info("Loaded %d satellite TLEs from %s", len(satellites), json_path)
+
+                if current_platepar_mtime != platepar_mtime:
+                    platepar = Platepar()
+                    platepar.read(platepar_path, use_flat=False)
+                    platepar_mtime = current_platepar_mtime
+
+                frame_paths = _findRecentFrames(self.config, datetime.datetime.now(UTC))
+                if frame_paths and frame_paths[-1][0] != latest_scanned_frame:
+                    latest_scanned_frame = frame_paths[-1][0]
+                    frame_times = [item[0] for item in frame_paths]
+                    latest_frame_time = frame_times[-1]
+
+                    time_begin = datetime.datetime.fromtimestamp(
+                        latest_frame_time - SCAN_WINDOW_SECONDS, UTC)
+                    time_end = datetime.datetime.fromtimestamp(latest_frame_time, UTC)
+                    predictor = SatellitePredictor(
+                        platepar.lat, platepar.lon, platepar.elev, time_begin, time_end)
+                    fov_polygon = _fovPolygon(platepar, datetime2JD(time_begin))
+                    tracks = predictor.getSatelliteTracks(
+                        platepar, fov_polygon, satellites, time_step_seconds=1.0)
+
+                    for track in tracks:
+                        track_times = np.asarray(track["time"], dtype=float)
+                        if len(track_times) < 2:
+                            continue
+
+                        start_epoch = (float(track_times[0]) - UNIX_EPOCH_JD) * 86400.0
+                        end_epoch = (float(track_times[-1]) - UNIX_EPOCH_JD) * 86400.0
+
+                        frame_flush_delay = max(
+                            60.0,
+                            float(self.config.frame_save_aligned_interval) * RAW_FRAME_BLOCK_SIZE + 5.0)
+                        transit_complete = end_epoch + frame_flush_delay < latest_frame_time
+                        if not transit_complete:
+                            continue
+
+                        norad = norad_by_name.get(track["name"], track.get("norad_id"))
+                        prior_event = next((event for event in events
+                            if str(event.get("norad")) == str(norad)
+                            and abs(float(event.get("start", 0)) - start_epoch) <= 30), None)
+                        if prior_event is not None:
+                            continue
+
+                        image_paths = [
+                            path for timestamp, path in frame_paths
+                            if start_epoch - 1.0 <= timestamp <= end_epoch + 1.0
+                        ]
+                        if not image_paths:
+                            continue
+
+                        satellite_dir, _ = _collectTransitFrames(
+                            self.config.data_dir, norad, image_paths)
+
+                        events.append({
+                            "norad": norad,
+                            "start": start_epoch,
+                            "end": end_epoch,
+                        })
+                        events = [event for event in events
+                                  if float(event.get("end", 0)) >= time.time() - STATE_MAX_AGE_SECONDS]
+                        _saveState(state_path, events)
+                        log.info("Collected %d frames for satellite %s (NORAD %s) in %s",
+                                 len(image_paths), track["name"], norad, satellite_dir)
+
+            except Exception:
+                log.exception("Satellite frame monitoring iteration failed")
+
+            time.sleep(SCAN_INTERVAL_SECONDS)
+
+    def run(self):
+        setParentDeathSignal()
+        initChildProcess(self.logging_queue, self.config)
+        exitIfParentGone(self.parent_pid, "SatelliteFrameUploader")
+        startParentWatch(self.parent_pid, "SatelliteFrameUploader", self.exit)
+
+        try:
+            self._runMonitor()
+        except KeyboardInterrupt:
+            log.info("SatelliteFrameUploader received interrupt signal")
+        except Exception:
+            log.exception("SatelliteFrameUploader stopped after an unrecoverable error")
+        finally:
+            self.exit.set()
