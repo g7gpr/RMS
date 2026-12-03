@@ -10,6 +10,9 @@ import shutil
 import tempfile
 import time
 import multiprocessing
+import email.utils
+import urllib.error
+import urllib.request
 
 import numpy as np
 
@@ -30,6 +33,7 @@ UTC = datetime.timezone.utc
 UNIX_EPOCH_JD = 2440587.5
 SCAN_WINDOW_SECONDS = 10 * 60
 SCAN_INTERVAL_SECONDS = 10
+URL_CHECK_INTERVAL_SECONDS = 5 * 60
 STATE_MAX_AGE_SECONDS = 2 * 24 * 60 * 60
 RAW_FRAME_BLOCK_SIZE = 10
 
@@ -215,14 +219,92 @@ class SatelliteFrameUploader(multiprocessing.Process):
         if os.path.commonpath((data_dir, tle_root)) != data_dir:
             raise ValueError("tle_dir must be inside data_dir")
 
-        json_file = os.path.expanduser(self.config.satellite_json_file)
-        if os.path.isabs(json_file):
-            raise ValueError("satellite_json_file must be a path relative to tle_dir")
+        return os.path.join(tle_root, "display.json")
 
-        json_path = os.path.abspath(os.path.join(tle_root, json_file))
-        if os.path.commonpath((tle_root, json_path)) != tle_root:
-            raise ValueError("satellite_json_file must be inside tle_dir")
-        return json_path
+    def _refreshJsonFile(self, json_path):
+        url_file = os.path.expanduser(self.config.satellite_json_url_file)
+        if not os.path.isabs(url_file):
+            url_file = os.path.join(
+                os.path.abspath(os.path.expanduser(self.config.data_dir)), url_file)
+
+        with open(url_file, "r") as f:
+            urls = [line.strip() for line in f if line.strip()]
+        if len(urls) != 1:
+            raise ValueError("The display.json URL file must contain exactly one URL")
+
+        last_modified_path = json_path + ".last-modified"
+        try:
+            with open(last_modified_path, "r") as f:
+                last_modified = f.read().strip()
+        except FileNotFoundError:
+            last_modified = None
+
+        headers = {}
+        if last_modified:
+            headers["If-Modified-Since"] = last_modified
+
+        request = urllib.request.Request(urls[0], headers=headers)
+        try:
+            response = urllib.request.urlopen(request, timeout=30)
+        except urllib.error.HTTPError as error:
+            if error.code == 304 and os.path.isfile(json_path):
+                error.close()
+                return False
+            if error.code != 304:
+                raise
+            error.close()
+            response = urllib.request.urlopen(
+                urllib.request.Request(urls[0]), timeout=30)
+
+        with response:
+            contents = response.read()
+            server_timestamp = response.headers.get("Last-Modified")
+
+        if (server_timestamp and server_timestamp == last_modified
+                and os.path.isfile(json_path)):
+            return False
+
+        document = json.loads(contents.decode("utf-8"))
+        if not isinstance(document, dict) or not isinstance(document.get("watch"), list):
+            raise ValueError("Downloaded display.json must contain a watch list")
+        timestamp = None
+        if server_timestamp:
+            timestamp = email.utils.parsedate_to_datetime(server_timestamp).timestamp()
+        elif os.path.isfile(json_path):
+            with open(json_path, "rb") as f:
+                if f.read() == contents:
+                    return False
+
+        os.makedirs(os.path.dirname(json_path), exist_ok=True)
+        fd, temporary_path = tempfile.mkstemp(prefix=".display.json_", dir=os.path.dirname(json_path))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(contents)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary_path, json_path)
+        finally:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+
+        if server_timestamp:
+            os.utime(json_path, (timestamp, timestamp))
+            fd, temporary_path = tempfile.mkstemp(
+                prefix=".display.json_timestamp_", dir=os.path.dirname(json_path))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(server_timestamp)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temporary_path, last_modified_path)
+            finally:
+                if os.path.exists(temporary_path):
+                    os.remove(temporary_path)
+        elif os.path.exists(last_modified_path):
+            os.remove(last_modified_path)
+
+        log.info("Downloaded updated display.json from %s", urls[0])
+        return True
 
     def _runMonitor(self):
         json_path = self._resolveJsonPath()
@@ -241,9 +323,15 @@ class SatelliteFrameUploader(multiprocessing.Process):
         platepar_mtime = os.path.getmtime(platepar_path)
         events = _loadState(state_path)
         latest_scanned_frame = None
+        next_url_check = 0
 
         while not self.exit.is_set():
             try:
+                current_time = time.monotonic()
+                if current_time >= next_url_check:
+                    next_url_check = current_time + URL_CHECK_INTERVAL_SECONDS
+                    self._refreshJsonFile(json_path)
+
                 current_tle_mtime = os.path.getmtime(json_path)
                 current_platepar_mtime = os.path.getmtime(platepar_path)
                 if current_tle_mtime != tle_mtime:

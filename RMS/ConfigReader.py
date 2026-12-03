@@ -442,7 +442,7 @@ class Config:
         # Collect saved frames that contain satellite transits from the local watchlist JSON
         self.satellite_capture_enabled = False
         self.tle_dir = "TLE"
-        self.satellite_json_file = "display.json"
+        self.satellite_json_url_file = os.path.join(self.data_dir, "URL", "tle.url")
 
         # Flag determining if uploading splitting is enabled or not
         self.upload_split = True
@@ -1430,8 +1430,13 @@ def parseUpload(config, parser):
     if parser.has_option(section, "satellite_capture_enabled"):
         config.satellite_capture_enabled = parser.getboolean(section, "satellite_capture_enabled")
 
-    if parser.has_option(section, "satellite_json_file"):
-        config.satellite_json_file = os.path.expanduser(parser.get(section, "satellite_json_file"))
+    if parser.has_option(section, "satellite_json_url_file"):
+        url_file = os.path.expanduser(parser.get(section, "satellite_json_url_file"))
+    else:
+        url_file = os.path.join("URL", "tle.url")
+    if not os.path.isabs(url_file):
+        url_file = os.path.join(config.data_dir, url_file)
+    config.satellite_json_url_file = url_file
 
     if parser.has_option(section, "tle_dir"):
         config.tle_dir = os.path.expanduser(parser.get(section, "tle_dir"))
