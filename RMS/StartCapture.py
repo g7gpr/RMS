@@ -204,6 +204,7 @@ from RMS.Reprocess import getPlatepar, processNight, processFramesFiles, nightPr
 from RMS.RunExternalScript import runExternalScript
 from RMS.UploadManager import UploadManager
 from RMS.EventMonitor import EventMonitor
+from RMS.SatelliteFrameUploader import SatelliteFrameUploader
 from RMS.DownloadMask import downloadNewMask
 from RMS.Formats.ObservationSummary import startObservationSummaryReport
 from Utils.AuditConfig import compareConfigs
@@ -769,6 +770,28 @@ def startNightCompressor(config, night_data_dir, frame_buffers, detector, durati
     return compressor
 
 
+def startSatelliteFrameUploader(config):
+    """Start local satellite-frame collection when it is enabled and frames are saved."""
+
+    if not config.satellite_capture_enabled:
+        return None
+
+    if not config.save_frames:
+        log.warning("Satellite frame collection is enabled, but saved-frame capture is disabled")
+        return None
+
+    uploader = SatelliteFrameUploader(config)
+    uploader.start()
+    return uploader
+
+
+def stopSatelliteFrameUploader(uploader):
+    """Stop the satellite-frame worker before the upload manager is shut down."""
+
+    if uploader is not None and uploader.is_alive():
+        uploader.stop()
+
+
 
 def startNightCompression(config, night_data_dir, frame_buffers, duration, nodetect=False, detect_end=False,
     resume_capture=False, video_file=None):
@@ -861,7 +884,7 @@ def stopPendingCapture():
 
 def runCapture(config, duration=None, video_file=None, nodetect=False, detect_end=False, \
     upload_manager=None, eventmonitor=None, resume_capture=False, daytime_mode=None, camera_mode_switch_trigger=None,
-    session_cut=None, session_cut_time=None):
+    session_cut=None, session_cut_time=None, satellite_frame_uploader=None):
     """ Run capture and compression for the given time.given
     
     Arguments:
@@ -876,6 +899,8 @@ def runCapture(config, duration=None, video_file=None, nodetect=False, detect_en
         upload_manager: [UploadManager object] A handle to the UploadManager, which handles uploading files to
             the central server. None by default.
         eventmonitor: [EventMonitor object]. Event monitor object. None by default.
+        satellite_frame_uploader: [SatelliteFrameUploader] Worker monitoring saved frames for satellite
+            transits. None by default.
         resume_capture: [bool] Resume capture in the last data directory in CapturedFiles. False by default.
         daytime_mode: [multiprocessing.Value] shared boolean variable to keep track of camera day/night mode switching. None by default.
         session_cut: [multiprocessing.Value] shared int, incremented by the capture mode switcher when the
@@ -1475,6 +1500,8 @@ def runCapture(config, duration=None, video_file=None, nodetect=False, detect_en
 
                     log.info('Ctrl + C pressed, exiting...')
 
+                    stopSatelliteFrameUploader(satellite_frame_uploader)
+
                     if upload_manager is not None:
 
                         # Stop the upload manager
@@ -1617,6 +1644,8 @@ def runCapture(config, duration=None, video_file=None, nodetect=False, detect_en
             # The night started at a polar night split is not captured any further
             stopStartedNight(next_night)
             next_night = None
+
+            stopSatelliteFrameUploader(satellite_frame_uploader)
 
             # Stop the upload manager
             if upload_manager is not None:
@@ -2144,6 +2173,8 @@ if __name__ == "__main__":
             upload_manager = UploadManager(config)
             upload_manager.start()
 
+        satellite_frame_uploader = startSatelliteFrameUploader(config)
+
 
         log.info("Running for " + str(duration/60/60) + ' hours...')
 
@@ -2152,8 +2183,11 @@ if __name__ == "__main__":
 
         # Run the capture for the given number of hours
         runCapture(config, duration=duration, nodetect=cml_args.nodetect, upload_manager=upload_manager, \
-            detect_end=cml_args.detectend, resume_capture=cml_args.resume)
+            satellite_frame_uploader=satellite_frame_uploader, detect_end=cml_args.detectend,
+            resume_capture=cml_args.resume)
         cml_args.resume = False
+
+        stopSatelliteFrameUploader(satellite_frame_uploader)
 
         if upload_manager is not None:
             # Stop the upload manager
@@ -2189,6 +2223,8 @@ if __name__ == "__main__":
         log.info('Starting the upload manager...')
         upload_manager = UploadManager(config)
         upload_manager.start()
+
+    satellite_frame_uploader = startSatelliteFrameUploader(config)
 
     eventmonitor = None
 
@@ -2253,6 +2289,8 @@ if __name__ == "__main__":
             except KeyboardInterrupt:
 
                 log.info('Ctrl + C pressed, exiting...')
+
+                stopSatelliteFrameUploader(satellite_frame_uploader)
 
                 if upload_manager is not None:
 
@@ -2358,6 +2396,8 @@ if __name__ == "__main__":
                 except KeyboardInterrupt:
 
                     log.info('Ctrl + C pressed, exiting...')
+
+                    stopSatelliteFrameUploader(satellite_frame_uploader)
 
                     if upload_manager is not None:
 
@@ -2485,7 +2525,9 @@ if __name__ == "__main__":
 
         # Run capture and compression
         night_archive_dir = runCapture(config, duration=duration, nodetect=cml_args.nodetect, \
-            upload_manager=upload_manager, eventmonitor=eventmonitor, detect_end=(cml_args.detectend or config.postprocess_at_end), \
+            upload_manager=upload_manager, eventmonitor=eventmonitor,
+            satellite_frame_uploader=satellite_frame_uploader,
+            detect_end=(cml_args.detectend or config.postprocess_at_end), \
             resume_capture=cml_args.resume, daytime_mode=daytime_mode, camera_mode_switch_trigger=camera_mode_switch_trigger,
             session_cut=session_cut, session_cut_time=session_cut_time)
         cml_args.resume = False
@@ -2494,6 +2536,8 @@ if __name__ == "__main__":
         ran_once = True
 
 
+
+    stopSatelliteFrameUploader(satellite_frame_uploader)
 
     if upload_manager is not None:
 
@@ -2511,4 +2555,3 @@ if __name__ == "__main__":
              eventmonitor.stop()
 
              del eventmonitor
-
