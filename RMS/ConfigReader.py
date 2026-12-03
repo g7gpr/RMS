@@ -439,6 +439,11 @@ class Config:
         # Flag determining if uploading is enabled or not
         self.upload_enabled = True
 
+        # Collect saved frames that contain satellite transits from the local watchlist JSON
+        self.satellite_capture_enabled = False
+        self.tle_dir = "TLE"
+        self.satellite_json_file = "display.json"
+
         # Flag determining if uploading splitting is enabled or not
         self.upload_split = True
 
@@ -1420,6 +1425,16 @@ def parseUpload(config, parser):
     # Enable/disable upload
     if parser.has_option(section, "upload_enabled"):
         config.upload_enabled = parser.getboolean(section, "upload_enabled")
+
+    # Enable collecting saved frames containing satellite transits
+    if parser.has_option(section, "satellite_capture_enabled"):
+        config.satellite_capture_enabled = parser.getboolean(section, "satellite_capture_enabled")
+
+    if parser.has_option(section, "satellite_json_file"):
+        config.satellite_json_file = os.path.expanduser(parser.get(section, "satellite_json_file"))
+
+    if parser.has_option(section, "tle_dir"):
+        config.tle_dir = os.path.expanduser(parser.get(section, "tle_dir"))
 
     # Enable uploading images in one archive and data derived from images in another
     if parser.has_option(section, "upload_split"):
