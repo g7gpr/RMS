@@ -38,29 +38,27 @@ STATE_MAX_AGE_SECONDS = 2 * 24 * 60 * 60
 RAW_FRAME_BLOCK_SIZE = 10
 
 
-def _readWatchTLEs(json_path):
-    """Load Skyfield satellites and their source NORAD IDs from the JSON watchlist."""
+def _readReentryTLEs(json_path):
+    """Load Skyfield satellites and NORAD IDs from the re-entry JSON."""
 
     with open(json_path, "r") as f:
         document = json.load(f)
 
     records = []
-    for item in document.get("watch", []):
+    for item in document.get("objects", []):
         tle = item.get("tle")
         if not isinstance(tle, dict):
             continue
 
+        line0 = str(tle.get("line0", "")).strip()
         line1 = str(tle.get("line1", "")).strip()
         line2 = str(tle.get("line2", "")).strip()
-        if not (line1.startswith("1 ") and line2.startswith("2 ")
+        if not (line0 and line1.startswith("1 ") and line2.startswith("2 ")
                 and len(line1) >= 60 and len(line2) >= 60):
             continue
 
-        name = str(item.get("name") or item.get("norad") or "Unknown satellite")
+        name = str(line0 or item.get("name") or item.get("norad") or "Unknown satellite")
         records.append((name.replace("\n", " ").strip(), item.get("norad"), line1, line2))
-
-    if not records:
-        raise ValueError("JSON watchlist contains no complete TLE pairs")
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".tle", delete=False) as tle_file:
         tle_path = tle_file.name
@@ -219,7 +217,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         if os.path.commonpath((data_dir, tle_root)) != data_dir:
             raise ValueError("tle_dir must be inside data_dir")
 
-        return os.path.join(tle_root, "display.json")
+        return os.path.join(tle_root, "reentries.json")
 
     def _refreshJsonFile(self, json_path):
         url_file = os.path.expanduser(self.config.satellite_json_url_file)
@@ -230,7 +228,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         with open(url_file, "r") as f:
             urls = [line.strip() for line in f if line.strip()]
         if len(urls) != 1:
-            raise ValueError("The display.json URL file must contain exactly one URL")
+            raise ValueError("The reentries.json URL file must contain exactly one URL")
 
         last_modified_path = json_path + ".last-modified"
         try:
@@ -265,8 +263,8 @@ class SatelliteFrameUploader(multiprocessing.Process):
             return False
 
         document = json.loads(contents.decode("utf-8"))
-        if not isinstance(document, dict) or not isinstance(document.get("watch"), list):
-            raise ValueError("Downloaded display.json must contain a watch list")
+        if not isinstance(document, dict) or not isinstance(document.get("objects"), list):
+            raise ValueError("Downloaded reentries.json must contain an objects list")
         timestamp = None
         if server_timestamp:
             timestamp = email.utils.parsedate_to_datetime(server_timestamp).timestamp()
@@ -276,7 +274,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     return False
 
         os.makedirs(os.path.dirname(json_path), exist_ok=True)
-        fd, temporary_path = tempfile.mkstemp(prefix=".display.json_", dir=os.path.dirname(json_path))
+        fd, temporary_path = tempfile.mkstemp(prefix=".reentries.json_", dir=os.path.dirname(json_path))
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(contents)
@@ -290,7 +288,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         if server_timestamp:
             os.utime(json_path, (timestamp, timestamp))
             fd, temporary_path = tempfile.mkstemp(
-                prefix=".display.json_timestamp_", dir=os.path.dirname(json_path))
+                prefix=".reentries.json_timestamp_", dir=os.path.dirname(json_path))
             try:
                 with os.fdopen(fd, "w") as f:
                     f.write(server_timestamp)
@@ -303,7 +301,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         elif os.path.exists(last_modified_path):
             os.remove(last_modified_path)
 
-        log.info("Downloaded updated display.json from %s", urls[0])
+        log.info("Downloaded updated reentries.json from %s", urls[0])
         return True
 
     def _runMonitor(self):
@@ -332,8 +330,8 @@ class SatelliteFrameUploader(multiprocessing.Process):
                 if current_time >= next_url_check or json_missing:
                     next_url_check = current_time + URL_CHECK_INTERVAL_SECONDS
                     if json_missing:
-                        log.info("Local display.json is missing; forcing a download")
-                    log.info("Checking for an updated display.json")
+                        log.info("Local reentries.json is missing; forcing a download")
+                    log.info("Checking for an updated reentries.json")
                     self._refreshJsonFile(json_path)
 
                 if not os.path.isfile(json_path):
@@ -343,7 +341,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
                 current_tle_mtime = os.path.getmtime(json_path)
                 current_platepar_mtime = os.path.getmtime(platepar_path)
                 if current_tle_mtime != tle_mtime:
-                    satellites, norad_by_name = _readWatchTLEs(json_path)
+                    satellites, norad_by_name = _readReentryTLEs(json_path)
                     tle_mtime = current_tle_mtime
                     log.info("Loaded %d satellite TLEs from %s", len(satellites), json_path)
 
