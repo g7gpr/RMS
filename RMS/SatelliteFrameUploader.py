@@ -328,10 +328,17 @@ class SatelliteFrameUploader(multiprocessing.Process):
         while not self.exit.is_set():
             try:
                 current_time = time.monotonic()
-                if current_time >= next_url_check:
+                json_missing = not os.path.isfile(json_path)
+                if current_time >= next_url_check or json_missing:
                     next_url_check = current_time + URL_CHECK_INTERVAL_SECONDS
+                    if json_missing:
+                        log.info("Local display.json is missing; forcing a download")
                     log.info("Checking for an updated display.json")
                     self._refreshJsonFile(json_path)
+
+                if not os.path.isfile(json_path):
+                    time.sleep(SCAN_INTERVAL_SECONDS)
+                    continue
 
                 current_tle_mtime = os.path.getmtime(json_path)
                 current_platepar_mtime = os.path.getmtime(platepar_path)
