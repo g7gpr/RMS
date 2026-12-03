@@ -551,19 +551,16 @@ class SatellitePredictor:
         
         visible_tracks = []
         
-        # Filter satellites by checking their elevation at the midpoint of the time range
-        # This significantly reduces the number of full propagations needed
-        t_mid = self.ts.from_datetime((self.time_begin + (self.time_end - self.time_begin)/2).replace(tzinfo=datetime.timezone.utc))
         print(f"Checking {len(satellites)} satellites...")
         
         valid_sats = []
         
-        # Loop through satellites and check if they are above the horizon at t_mid
+        # A satellite can enter the horizon during the prediction window, so test all sample times
+        # rather than discarding it based only on its midpoint altitude.
         for sat in satellites:
             try:
-                # Check if the satellite is above the horizon (-5 deg to account for atmospheric refraction) at t_mid
-                above_horizon = ((sat - self.observer).at(t_mid).altaz()[0].degrees > -5)
-                if above_horizon:
+                altitude = (sat - self.observer).at(times).altaz()[0].degrees
+                if np.any(altitude > -5):
                     valid_sats.append(sat)
             except Exception:
                 continue
@@ -646,7 +643,8 @@ class SatellitePredictor:
                     
 
                     
-                    # Check if at least 2 points are inside the image bounds
+                    # Preserve a single in-frame sample too; saved-frame cadence can be coarser than
+                    # the transit, but that one sample can still identify a useful image.
                     w = platepar.X_res
                     h = platepar.Y_res
                     
@@ -655,7 +653,7 @@ class SatellitePredictor:
                     
 
 
-                    if np.sum(inside_mask) >= 2:
+                    if np.any(inside_mask):
                         # Clip the track to only include points inside the FOV
                         time_clipped = jds_utc_subset[inside_mask]
                         x_clipped = x_all[inside_mask]
