@@ -3,6 +3,7 @@ import os
 import time
 import datetime
 
+import ephem
 import numpy as np
 try:
     from skyfield.api import load, wgs84, Loader
@@ -22,6 +23,18 @@ import re
 import glob
 
 import tempfile
+
+
+def _isNightAt(lat, lon, elev, when_utc):
+    """Return whether the Sun is below the observer's horizon at a UTC time."""
+
+    observer = ephem.Observer()
+    observer.lat = str(lat)
+    observer.long = str(lon)
+    observer.elevation = elev
+    observer.date = ephem.Date(when_utc.astimezone(datetime.timezone.utc).replace(tzinfo=None))
+    sun = ephem.Sun(observer)
+    return float(sun.alt) < float(observer.horizon)
 
 
 def listTLECacheFiles(cache_dir, cache_file_name):
@@ -539,14 +552,18 @@ class SatellitePredictor:
             
         # Compute time steps
         steps = int(duration/time_step_seconds) + 1
+        time_list = [
+            (self.time_begin + datetime.timedelta(seconds=i*time_step_seconds)).replace(tzinfo=datetime.timezone.utc)
+            for i in range(steps)
+        ]
+        night = np.array([
+            _isNightAt(self.lat, self.lon, self.elev, sample_time)
+            for sample_time in time_list
+        ], dtype=bool)
         if steps > 1:
-             time_list = [
-                (self.time_begin + datetime.timedelta(seconds=i*time_step_seconds)).replace(tzinfo=datetime.timezone.utc)
-                for i in range(steps)
-            ]
              times = self.ts.from_datetimes(time_list)
         else:
-             times = self.ts.from_datetime(self.time_begin.replace(tzinfo=datetime.timezone.utc))
+             times = self.ts.from_datetime(time_list[0])
 
         
         visible_tracks = []
@@ -593,10 +610,10 @@ class SatellitePredictor:
 
                 self.eph = SatellitePredictor._eph
                 
-                sunlit = np.ones(len(ra_degs), dtype=bool)
+                sunlit = night.copy()
                 if self.eph:
                      try:
-                         sunlit = topocentric.is_sunlit(self.eph)
+                         sunlit &= topocentric.is_sunlit(self.eph)
                      except Exception as e:
                          # Fallback if download failed or some other issue
                          pass

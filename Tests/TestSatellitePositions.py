@@ -7,7 +7,12 @@ import tempfile
 import glob
 from unittest.mock import patch
 
-from RMS.Routines.SatellitePositions import loadTLEs, SatellitePredictor, SKYFIELD_AVAILABLE
+from RMS.Routines.SatellitePositions import (
+    loadTLEs,
+    SatellitePredictor,
+    SKYFIELD_AVAILABLE,
+    _isNightAt,
+)
 from RMS.Formats.Platepar import Platepar
 
 class TestSatellitePositions(unittest.TestCase):
@@ -16,6 +21,17 @@ class TestSatellitePositions(unittest.TestCase):
         
     def tearDown(self):
         shutil.rmtree(self.test_dir)
+
+    def test_is_night_at_observer(self):
+        utc = datetime.timezone.utc
+        self.assertTrue(_isNightAt(45.0, 13.0, 100.0,
+            datetime.datetime(2023, 1, 1, 0, tzinfo=utc)))
+        self.assertFalse(_isNightAt(45.0, 13.0, 100.0,
+            datetime.datetime(2023, 1, 1, 12, tzinfo=utc)))
+        self.assertTrue(_isNightAt(89.9, 0.0, 0.0,
+            datetime.datetime(2023, 12, 21, 12, tzinfo=utc)))
+        self.assertFalse(_isNightAt(89.9, 0.0, 0.0,
+            datetime.datetime(2023, 6, 21, 12, tzinfo=utc)))
 
     def test_load_tles_caching(self):
         if not SKYFIELD_AVAILABLE:
