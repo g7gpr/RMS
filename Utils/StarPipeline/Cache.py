@@ -1012,44 +1012,41 @@ if __name__ == "__main__":
     local_path_template = cml_args.local_path_template or LOCAL_PATH_TEMPLATE
     minimal_archive_suffix = cml_args.minimal_archive_suffix or MINIMAL_ARCHIVE_SUFFIX
 
-
-
     inbox_files_list = sortFilesByTime(os.listdir("/archive/inbox"))
+    while inbox_files_list:
+        for file_name in inbox_files_list:
+            local_path = filenameToLocalPath(
+                file_name,
+                local_path_template=local_path_template,
+                minimal_archive_suffix=minimal_archive_suffix,
+            )
+            if os.path.exists(local_path):
+                log.info(f"{file_name} already exists in cache, deleting.")
+                os.unlink(local_path)
+                continue
 
-    for file_name in inbox_files_list:
+            log.info(f"Found {file_name}, processing from inbox.")
 
-        local_path = filenameToLocalPath(
-            file_name,
-            local_path_template=local_path_template,
-            minimal_archive_suffix=minimal_archive_suffix,
-        )
-        if os.path.exists(local_path):
-            log.info(f"{file_name} already exists in cache, deleting.")
-            os.unlink(local_path)
-            continue
-
-        log.info(f"Found {file_name}, processing from inbox.")
-
-        inbox_file_path = os.path.join("/archive/inbox", file_name)
-        with tempfile.TemporaryDirectory() as temp_extract_directory:
-            temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
-            log.info(f"Removing {local_path}")
-            os.unlink(local_path)
-            with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
-                minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
-                                                                                      temp_extracted_path,
-                                                                                      minimal_archive_files_directory)
-                with tempfile.TemporaryDirectory() as archive_preparation_directory:
-                    archive_path = makeMinimalArchive(file_name, archive_preparation_directory,
-                                                      minimal_archived_files_directory_path,
-                                                      minimal_archive_suffix)
-                    cached_path = moveToCache(
-                        file_name,
-                        archive_path,
-                        local_path_template=local_path_template,
-                        minimal_archive_suffix=minimal_archive_suffix,
-                    )
-
+            inbox_file_path = os.path.join("/archive/inbox", file_name)
+            with tempfile.TemporaryDirectory() as temp_extract_directory:
+                temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
+                log.info(f"Removing {local_path}")
+                os.unlink(local_path)
+                with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
+                    minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
+                                                                                          temp_extracted_path,
+                                                                                          minimal_archive_files_directory)
+                    with tempfile.TemporaryDirectory() as archive_preparation_directory:
+                        archive_path = makeMinimalArchive(file_name, archive_preparation_directory,
+                                                          minimal_archived_files_directory_path,
+                                                          minimal_archive_suffix)
+                        cached_path = moveToCache(
+                            file_name,
+                            archive_path,
+                            local_path_template=local_path_template,
+                            minimal_archive_suffix=minimal_archive_suffix,
+                        )
+        inbox_files_list = sortFilesByTime(os.listdir("/archive/inbox"))
 
     files_found = 0
 
