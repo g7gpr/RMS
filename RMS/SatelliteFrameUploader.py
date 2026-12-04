@@ -38,6 +38,8 @@ STATE_MAX_AGE_SECONDS = 2 * 24 * 60 * 60
 RAW_FRAME_BLOCK_SIZE = 10
 TRANSIT_SCHEDULE_HOURS = 24
 TRANSIT_SCHEDULE_STEP_SECONDS = 10
+TRANSIT_SCHEDULE_MAX_GAP_SECONDS = 10 * 60
+TRANSIT_EXIT_RECHECK_SECONDS = 10
 
 
 def _readReentryTLEs(json_path):
@@ -99,6 +101,7 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
         time_step_seconds=TRANSIT_SCHEDULE_STEP_SECONDS)
 
     transit_count = 0
+    predicted_exits = []
     max_gap_days = TRANSIT_SCHEDULE_STEP_SECONDS * 1.5 / 86400.0
     for track in tracks:
         times = np.asarray(track["time"], dtype=float)
@@ -114,16 +117,29 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
                 round((float(transit[0]) - UNIX_EPOCH_JD) * 86400.0), UTC)
             exit_time = datetime.datetime.fromtimestamp(
                 round((float(transit[-1]) - UNIX_EPOCH_JD) * 86400.0), UTC)
+            predicted_exits.append(exit_time)
 
             log.info("NORAD ID %s, Name %s", norad, track["name"])
-            log.info(f"Entry time  {entry.isoformat(timespec='seconds')}")
-            log.info(f"Exit time   {exit_time.isoformat(timespec='seconds')}")
+            log.info(f"AOS   {entry.isoformat(timespec='seconds')}")
+            log.info(f"LOS   {exit_time.isoformat(timespec='seconds')}")
 
             transit_count += 1
 
     if transit_count == 0:
         log.info("No nighttime satellite FOV transits expected in the next %d hours",
                  TRANSIT_SCHEDULE_HOURS)
+
+    return predicted_exits
+
+
+def _nextTransitScheduleDelay(now, predicted_exits):
+    """Return seconds until the next future forecast, capped at ten minutes."""
+
+    next_delay = TRANSIT_SCHEDULE_MAX_GAP_SECONDS
+    for exit_time in predicted_exits:
+        seconds_until_recheck = (exit_time - now).total_seconds() + TRANSIT_EXIT_RECHECK_SECONDS
+        next_delay = min(next_delay, max(TRANSIT_EXIT_RECHECK_SECONDS, seconds_until_recheck))
+    return next_delay
 
 
 def _findRecentFrames(config, now):
@@ -368,7 +384,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         events = _loadState(state_path)
         latest_scanned_frame = None
         next_url_check = 0
-        schedule_computed = False
+        next_schedule_run = 0
 
         while not self.exit.is_set():
             try:
@@ -391,15 +407,21 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     satellites, norad_by_name = _readReentryTLEs(json_path)
                     tle_mtime = current_tle_mtime
                     log.info("Loaded %d satellite TLEs from %s", len(satellites), json_path)
+                    next_schedule_run = 0
 
                 if current_platepar_mtime != platepar_mtime:
                     platepar = Platepar()
                     platepar.read(platepar_path, use_flat=False)
                     platepar_mtime = current_platepar_mtime
+                    next_schedule_run = 0
 
-                if satellites and not schedule_computed:
-                    _logUpcomingTransits(platepar, satellites, norad_by_name)
-                    schedule_computed = True
+                schedule_started = time.monotonic()
+                if satellites and schedule_started >= next_schedule_run:
+                    schedule_now = datetime.datetime.now(UTC)
+                    predicted_exits = _logUpcomingTransits(
+                        platepar, satellites, norad_by_name, now=schedule_now)
+                    schedule_delay = _nextTransitScheduleDelay(schedule_now, predicted_exits)
+                    next_schedule_run = schedule_started + schedule_delay
 
                 frame_paths = _findRecentFrames(self.config, datetime.datetime.now(UTC))
                 if frame_paths and frame_paths[-1][0] != latest_scanned_frame:
