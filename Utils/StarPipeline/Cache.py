@@ -643,7 +643,7 @@ def downloadFilenameTo(file_name, target_directory,
         try:
             # Check whether the file exists
             download_count += 1
-            result = subprocess.run(['rsync', '-z', remote_path], capture_output=True, text=True)
+            result = subprocess.run(['rsync', remote_path], capture_output=True, text=True)
 
             if "No such file or directory" in result.stderr:
                 return None
