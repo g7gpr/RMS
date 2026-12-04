@@ -1014,7 +1014,7 @@ if __name__ == "__main__":
 
 
 
-    inbox_files_list = os.listdir("/archive/inbox")
+    inbox_files_list = sortFilesByTime(os.listdir("/archive/inbox"))
 
     for file_name in inbox_files_list:
 
