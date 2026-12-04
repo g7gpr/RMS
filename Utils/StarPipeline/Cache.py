@@ -1030,8 +1030,8 @@ if __name__ == "__main__":
             inbox_file_path = os.path.join("/archive/inbox", file_name)
             with tempfile.TemporaryDirectory() as temp_extract_directory:
                 temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
-                log.info(f"Removing {local_path}")
-                os.unlink(local_path)
+                log.info(f"Removing {inbox_file_path}")
+                os.unlink(inbox_file_path)
                 with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
                     minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
                                                                                           temp_extracted_path,
