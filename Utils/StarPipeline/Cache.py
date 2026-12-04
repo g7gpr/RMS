@@ -1024,7 +1024,8 @@ if __name__ == "__main__":
             minimal_archive_suffix=minimal_archive_suffix,
         )
         if os.path.exists(local_path):
-            log.info(f"{file_name} already exists in cache, skipping.")
+            log.info(f"{file_name} already exists in cache, deleting.")
+            os.unlink(local_path)
             continue
 
         log.info(f"Found {file_name}, processing from inbox.")
@@ -1032,6 +1033,7 @@ if __name__ == "__main__":
         inbox_file_path = os.path.join("/archive/inbox", file_name)
         with tempfile.TemporaryDirectory() as temp_extract_directory:
             temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
+            os.unlink(local_path)
             with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
                 minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
                                                                                       temp_extracted_path,
