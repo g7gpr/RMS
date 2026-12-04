@@ -1039,6 +1039,9 @@ if __name__ == "__main__":
     forecast_completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + (datetime.timedelta(seconds=total_files_to_download * time_per_download))
 
     for file_to_download in sorted_files_to_download:
+        if len(os.listdir("/archive/inbox")):
+            break
+
         files_to_download = total_files_to_download - downloaded_count
         _, _, date_field, time_field, _, _ = parseFilename(file_to_download)
         this_archive_time = datetime.datetime.strptime(date_field + time_field, "%Y%m%d%H%M%S").replace(
@@ -1072,3 +1075,39 @@ if __name__ == "__main__":
 
         forecast_completion_time = (datetime.datetime.now(tz=datetime.timezone.utc) +
                                     datetime.timedelta(seconds=time_per_download * files_to_download))
+
+    inbox_files_list = os.listdir("/archive/inbox")
+
+
+    files_to_process_from_inbox = set()
+    for file_name in remote_file_list:
+        if file_name in inbox_files_list:
+            log.info(f"Found {file_name}, processing from inbox.")
+            local_path = filenameToLocalPath(
+                file_name,
+                local_path_template=local_path_template,
+                minimal_archive_suffix=minimal_archive_suffix,
+            )
+            if os.path.exists(local_path):
+                files_found += 1
+            else:
+                files_to_process_from_inbox.add(file_name)
+
+            for inbox_file in files_to_process_from_inbox:
+                inbox_file_path = os.path.join("/archive/inbox", inbox_file)
+                with tempfile.TemporaryDirectory() as temp_extract_directory:
+                    temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
+                    with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
+                        minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
+                                                                                              temp_extracted_path,
+                                                                                              minimal_archive_files_directory)
+                        with tempfile.TemporaryDirectory() as archive_preparation_directory:
+                            archive_path = makeMinimalArchive(file_name, archive_preparation_directory,
+                                                              minimal_archived_files_directory_path,
+                                                              minimal_archive_suffix)
+                            cached_path = moveToCache(
+                                file_name,
+                                archive_path,
+                                local_path_template=local_path_template,
+                                minimal_archive_suffix=minimal_archive_suffix,
+                            )
