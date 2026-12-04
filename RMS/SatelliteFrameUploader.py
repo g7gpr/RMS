@@ -36,6 +36,8 @@ SCAN_INTERVAL_SECONDS = 10
 URL_CHECK_INTERVAL_SECONDS = 5 * 60
 STATE_MAX_AGE_SECONDS = 2 * 24 * 60 * 60
 RAW_FRAME_BLOCK_SIZE = 10
+TRANSIT_SCHEDULE_HOURS = 24
+TRANSIT_SCHEDULE_STEP_SECONDS = 10
 
 
 def _readReentryTLEs(json_path):
@@ -78,6 +80,48 @@ def _frameDirectory(frame_root, dt):
     year_day = dt.strftime("%Y%m%d-%j")
     return os.path.join(frame_root, dt.strftime("%Y"), year_day,
                         "{}_{:02d}".format(year_day, dt.hour))
+
+
+def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
+    """Log predicted nighttime FOV entries and exits for the next day."""
+
+    start = now or datetime.datetime.now(UTC)
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    start = start.astimezone(UTC)
+    end = start + datetime.timedelta(hours=TRANSIT_SCHEDULE_HOURS)
+
+    predictor = SatellitePredictor(
+        platepar.lat, platepar.lon, platepar.elev, start, end)
+    fov_polygon = _fovPolygon(platepar, datetime2JD(start))
+    tracks = predictor.getSatelliteTracks(
+        platepar, fov_polygon, satellites,
+        time_step_seconds=TRANSIT_SCHEDULE_STEP_SECONDS)
+
+    transit_count = 0
+    max_gap_days = TRANSIT_SCHEDULE_STEP_SECONDS * 1.5 / 86400.0
+    for track in tracks:
+        times = np.asarray(track["time"], dtype=float)
+        if len(times) < 2:
+            continue
+
+        norad = norad_by_name.get(track["name"], track.get("norad_id"))
+        breaks = np.flatnonzero(np.diff(times) > max_gap_days) + 1
+        for transit in np.split(times, breaks):
+            if len(transit) < 2:
+                continue
+            entry = datetime.datetime.fromtimestamp(
+                round((float(transit[0]) - UNIX_EPOCH_JD) * 86400.0), UTC)
+            exit_time = datetime.datetime.fromtimestamp(
+                round((float(transit[-1]) - UNIX_EPOCH_JD) * 86400.0), UTC)
+            log.info("%s FOV Entry: %s\n FOV Exit: %s",
+                     norad, entry.isoformat(timespec="seconds"),
+                     exit_time.isoformat(timespec="seconds"))
+            transit_count += 1
+
+    if transit_count == 0:
+        log.info("No nighttime satellite FOV transits expected in the next %d hours",
+                 TRANSIT_SCHEDULE_HOURS)
 
 
 def _findRecentFrames(config, now):
@@ -322,6 +366,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         events = _loadState(state_path)
         latest_scanned_frame = None
         next_url_check = 0
+        schedule_computed = False
 
         while not self.exit.is_set():
             try:
@@ -349,6 +394,10 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     platepar = Platepar()
                     platepar.read(platepar_path, use_flat=False)
                     platepar_mtime = current_platepar_mtime
+
+                if satellites and not schedule_computed:
+                    _logUpcomingTransits(platepar, satellites, norad_by_name)
+                    schedule_computed = True
 
                 frame_paths = _findRecentFrames(self.config, datetime.datetime.now(UTC))
                 if frame_paths and frame_paths[-1][0] != latest_scanned_frame:
