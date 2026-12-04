@@ -115,7 +115,7 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
             exit_time = datetime.datetime.fromtimestamp(
                 round((float(transit[-1]) - UNIX_EPOCH_JD) * 86400.0), UTC)
 
-            log.info(f"NORAD       {norad} {norad_by_name}")
+            log.info("NORAD ID %s, Name %s", norad, track["name"])
             log.info(f"Entry time  {entry.isoformat(timespec='seconds')}")
             log.info(f"Exit time   {exit_time.isoformat(timespec='seconds')}")
 
