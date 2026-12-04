@@ -297,6 +297,8 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
         waiting_jobs_count -= jobs_added
 
         print(f"{jobs_added} jobs dispatched to workers, {waiting_jobs_count} jobs waiting.")
+    else:
+        print(f"No jobs dispatched to workers, {waiting_jobs_count} jobs waiting.")
 
     return waiting_jobs_count, jobs_added
 
