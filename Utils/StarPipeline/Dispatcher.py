@@ -521,6 +521,7 @@ if __name__ == "__main__":
 
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
+            print("Checking for new work...")
             work_list = getArchiveList(cache_path)
             if cml_args.reverse:
                 work_list.reverse()
