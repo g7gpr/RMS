@@ -525,7 +525,7 @@ if __name__ == "__main__":
         if issued_jobs or waiting_jobs == 0:
             print("Checking for new work...")
             work_list = getArchiveList(cache_path)
-            print(f"Found {len(work_list)} jobs")
+            print(f"Found {len(work_list)} archives in cache, with {waiting_jobs} waiting jobs")
             if cml_args.reverse:
                 work_list.reverse()
 
