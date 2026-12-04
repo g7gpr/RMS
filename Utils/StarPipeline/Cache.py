@@ -1098,6 +1098,7 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory() as temp_extract_directory:
                     temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
                     with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
+                        log.info(f"Processing {inbox_file} from inbox")
                         minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
                                                                                               temp_extracted_path,
                                                                                               minimal_archive_files_directory)
