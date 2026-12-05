@@ -1052,8 +1052,6 @@ if __name__ == "__main__":
     forecast_completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + (datetime.timedelta(seconds=total_files_to_download * time_per_download))
 
     for file_to_download in sorted_files_to_download:
-        if len(os.listdir("/archive/inbox")):
-            break
 
         files_to_download = total_files_to_download - downloaded_count
         _, _, date_field, time_field, _, _ = parseFilename(file_to_download)
@@ -1075,7 +1073,7 @@ if __name__ == "__main__":
         data_rate = download_size_mb / download_seconds if download_seconds > 0 else 0
 
         message = ""
-        message += f"Downloaded {file_to_download} at {data_rate}MB/s {download_seconds}/{archive_time_seconds} (dl/arc) forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
+        message += f"Downloaded {file_to_download} at {data_rate:.2f}MB/s {download_seconds:.1f}/{archive_time_seconds:.1f} (dl/arc) forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
         message += f" {files_to_download} archives remaining at {time_per_download:.0f} seconds per archive. "
         message += f"{hours_behind} hours behind real time."
         if elapsed_seconds_archive_downloading_time > 0:
