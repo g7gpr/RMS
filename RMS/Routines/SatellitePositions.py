@@ -37,6 +37,24 @@ def _isNightAt(lat, lon, elev, when_utc):
     return float(sun.alt) < float(observer.horizon)
 
 
+def _satellitePhaseAngles(satellite, times, observer, ephemeris):
+    """Return geometric Sun-satellite-observer phase angles in degrees."""
+
+    satellite_position = satellite.at(times).position.km
+    observer_position = observer.at(times).position.km
+    sun_position = (
+        ephemeris["sun"].at(times).position.km
+        - ephemeris["earth"].at(times).position.km
+    )
+    satellite_to_observer = observer_position - satellite_position
+    satellite_to_sun = sun_position - satellite_position
+    cosine = np.sum(satellite_to_observer * satellite_to_sun, axis=0) / (
+        np.linalg.norm(satellite_to_observer, axis=0)
+        * np.linalg.norm(satellite_to_sun, axis=0)
+    )
+    return np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))
+
+
 def listTLECacheFiles(cache_dir, cache_file_name):
     """ List the daily TLE cache files of one TLE group, i.e. files named exactly
         TLE_YYYYMMDD_HHMMSS_<cache_file_name>.
@@ -677,6 +695,10 @@ class SatellitePredictor:
                         y_clipped = y_all[inside_mask]
                         ra_clipped = ra_all[inside_mask]
                         dec_clipped = dec_all[inside_mask]
+                        phase_angle = None
+                        if self.eph:
+                            phase_angle = _satellitePhaseAngles(
+                                sat, times, self.observer, self.eph)[sunlit][inside_mask]
 
                         visible_tracks.append({
                             "name": sat.name,
@@ -685,7 +707,8 @@ class SatellitePredictor:
                             "x": x_clipped,
                             "y": y_clipped,
                             "ra": ra_clipped,
-                            "dec": dec_clipped
+                            "dec": dec_clipped,
+                            "phase_angle": phase_angle,
                             
                         })
                         

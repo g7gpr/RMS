@@ -84,6 +84,13 @@ def _frameDirectory(frame_root, dt):
                         "{}_{:02d}".format(year_day, dt.hour))
 
 
+def _lambertianPhaseFunction(phase_angle_degrees):
+    """Return relative Lambertian brightness for a phase angle in degrees."""
+
+    phase_angle = np.radians(phase_angle_degrees)
+    return (np.sin(phase_angle) + (np.pi - phase_angle) * np.cos(phase_angle)) / np.pi
+
+
 def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
     """Log predicted nighttime FOV entries and exits for the next day."""
 
@@ -101,7 +108,7 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
         time_step_seconds=TRANSIT_SCHEDULE_STEP_SECONDS)
 
     transit_count = 0
-    predicted_exits = []
+    transits = []
     max_gap_days = TRANSIT_SCHEDULE_STEP_SECONDS * 1.5 / 86400.0
     for track in tracks:
         times = np.asarray(track["time"], dtype=float)
@@ -110,26 +117,63 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
 
         norad = norad_by_name.get(track["name"], track.get("norad_id"))
         breaks = np.flatnonzero(np.diff(times) > max_gap_days) + 1
-        for transit in np.split(times, breaks):
+        phase_angles = track.get("phase_angle")
+        if phase_angles is not None:
+            phase_angles = np.asarray(phase_angles, dtype=float)
+            if len(phase_angles) != len(times):
+                phase_angles = None
+
+        transit_times = np.split(times, breaks)
+        transit_phase_angles = (
+            np.split(phase_angles, breaks) if phase_angles is not None
+            else [None] * len(transit_times))
+        for transit, transit_angles in zip(transit_times, transit_phase_angles):
             if len(transit) < 2:
                 continue
             entry = datetime.datetime.fromtimestamp(
                 round((float(transit[0]) - UNIX_EPOCH_JD) * 86400.0), UTC)
             exit_time = datetime.datetime.fromtimestamp(
                 round((float(transit[-1]) - UNIX_EPOCH_JD) * 86400.0), UTC)
-            predicted_exits.append(exit_time)
+            max_brightness = None
+            if transit_angles is not None:
+                valid_angles = transit_angles[np.isfinite(transit_angles)]
+                if len(valid_angles):
+                    max_phase_angle = min(valid_angles)
+                    max_brightness = _lambertianPhaseFunction(max_phase_angle)
+                else:
+                    max_phase_angle = None
+            else:
+                max_phase_angle = None
 
-            log.info("NORAD ID %s, Name %s", norad, track["name"])
-            log.info(f"AOS   {entry.isoformat(timespec='seconds')}")
-            log.info(f"LOS   {exit_time.isoformat(timespec='seconds')}")
+            transits.append({
+                "norad": norad,
+                "name": track["name"],
+                "entry": entry,
+                "exit": exit_time,
+                "max_brightness": max_brightness,
+                "max_phase_angle": max_phase_angle,
+            })
 
             transit_count += 1
+
+    transits.sort(key=lambda transit: transit["entry"])
+    for transit in transits:
+        log.info("NORAD ID %s, Name %s", transit["norad"], transit["name"])
+        log.info(f"AOS   {transit['entry'].isoformat(timespec='seconds')}")
+        log.info(f"LOS   {transit['exit'].isoformat(timespec='seconds')}")
+        if transit["max_brightness"] is None:
+            log.info("Max relative brightness (Lambertian, 1=full phase): unavailable")
+        else:
+            log.info(
+                "Max relative brightness (Lambertian, 1=full phase): %.3f "
+                "at phase angle %.1f deg",
+                transit["max_brightness"], transit["max_phase_angle"])
 
     if transit_count == 0:
         log.info("No nighttime satellite FOV transits expected in the next %d hours",
                  TRANSIT_SCHEDULE_HOURS)
 
-    return predicted_exits
+    return [transit["exit"] for transit in transits]
 
 
 def _nextTransitScheduleDelay(now, predicted_exits):

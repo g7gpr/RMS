@@ -7,11 +7,14 @@ import tempfile
 import glob
 from unittest.mock import patch
 
+import numpy as np
+
 from RMS.Routines.SatellitePositions import (
     loadTLEs,
     SatellitePredictor,
     SKYFIELD_AVAILABLE,
     _isNightAt,
+    _satellitePhaseAngles,
 )
 from RMS.Formats.Platepar import Platepar
 
@@ -32,6 +35,33 @@ class TestSatellitePositions(unittest.TestCase):
             datetime.datetime(2023, 12, 21, 12, tzinfo=utc)))
         self.assertFalse(_isNightAt(89.9, 0.0, 0.0,
             datetime.datetime(2023, 6, 21, 12, tzinfo=utc)))
+
+    def test_satellite_phase_angles(self):
+        class FakePosition:
+            def __init__(self, vector):
+                self.position = type("Vector", (), {
+                    "km": np.asarray(vector, dtype=float).reshape(3, 1),
+                })()
+
+        class FakeBody:
+            def __init__(self, vector):
+                self.vector = vector
+
+            def at(self, times):
+                return FakePosition(self.vector)
+
+        satellite = FakeBody([0, 0, 0])
+        observer = FakeBody([1, 0, 0])
+        ephemeris = {
+            "earth": FakeBody([0, 0, 0]),
+            "sun": FakeBody([1, 0, 0]),
+        }
+
+        self.assertAlmostEqual(
+            _satellitePhaseAngles(satellite, None, observer, ephemeris)[0], 0)
+        ephemeris["sun"] = FakeBody([0, 1, 0])
+        self.assertAlmostEqual(
+            _satellitePhaseAngles(satellite, None, observer, ephemeris)[0], 90)
 
     def test_load_tles_caching(self):
         if not SKYFIELD_AVAILABLE:
