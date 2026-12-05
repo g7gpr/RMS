@@ -22,6 +22,7 @@ import tarfile
 
 
 import numpy as np
+from Cython.Compiler.Pythran import is_type
 from scipy.spatial import cKDTree
 import json
 import RMS.ConfigReader as cr
@@ -684,7 +685,14 @@ def process(sys_con, path_to_job, cat, cache_path):
             pp_path = os.path.join(working_dir, obs_con.platepar_name)
             pp.read(pp_path)
             calstars_filename = f"CALSTARS_{observation_dir}.txt"
-            calstar = readCALSTARS(working_dir, calstars_filename)
+            if os.path.isfile(calstars_filename):
+                calstar = readCALSTARS(working_dir, calstars_filename)
+            else:
+                return
+
+            if isinstance(calstar, bool):
+                return
+
             platepars_all_recalibrated_path = os.path.join(working_dir, "platepars_all_recalibrated.json")
 
             if len(calstar) == 2:
