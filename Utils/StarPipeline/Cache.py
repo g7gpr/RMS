@@ -1072,13 +1072,14 @@ if __name__ == "__main__":
         elapsed_seconds_archive_downloading_time = (this_archive_time - first_archive_time).total_seconds()
         data_rate = download_size_mb / download_seconds if download_seconds > 0 else 0
 
+        time_now = datetime.datetime.now(tz=datetime.timezone.utc)
+        elapsed_time = time_now - download_start_time
+        time_per_download = elapsed_time.total_seconds() / downloaded_count
+
         message = ""
         message += f"Downloaded {file_to_download} {download_size_mb:.0f}Mb at {data_rate:.2f}MB/s {download_seconds:.1f}/{archive_time_seconds:.1f} (dl/arc) forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
         message += f" {files_to_download} archives remaining at {time_per_download:.0f} seconds per archive. "
         message += f"{hours_behind} hours behind real time."
-        time_now = datetime.datetime.now(tz=datetime.timezone.utc)
-        elapsed_time = time_now - download_start_time
-        time_per_download = elapsed_time.total_seconds() / downloaded_count
 
         if elapsed_seconds_archive_downloading_time > 0:
             relative_speed = elapsed_seconds_archive_downloading_time / elapsed_seconds_clock_time
