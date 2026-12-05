@@ -645,6 +645,10 @@ class SatellitePredictor:
                 ra_degs = ra_degs[sunlit]
                 dec_degs = dec_degs[sunlit]
                 jds_utc_subset = times.ut1[sunlit] 
+                phase_angle_subset = None
+                if self.eph:
+                    phase_angle_subset = _satellitePhaseAngles(
+                        sat, times, self.observer, self.eph)[sunlit]
                 
                 # Check if any point is in FOV. Only check points inside image bounds by projecting
                 # the whole track segment.
@@ -663,6 +667,8 @@ class SatellitePredictor:
                     ra_degs = ra_degs[inside]
                     dec_degs = dec_degs[inside]
                     jds_utc_subset = jds_utc_subset[inside]
+                    if phase_angle_subset is not None:
+                        phase_angle_subset = phase_angle_subset[inside]
 
                     # Project RA/Dec to per-pixel XY
                     
@@ -695,10 +701,9 @@ class SatellitePredictor:
                         y_clipped = y_all[inside_mask]
                         ra_clipped = ra_all[inside_mask]
                         dec_clipped = dec_all[inside_mask]
-                        phase_angle = None
-                        if self.eph:
-                            phase_angle = _satellitePhaseAngles(
-                                sat, times, self.observer, self.eph)[sunlit][inside_mask]
+                        phase_angle = (
+                            phase_angle_subset[inside_mask]
+                            if phase_angle_subset is not None else None)
 
                         visible_tracks.append({
                             "name": sat.name,
