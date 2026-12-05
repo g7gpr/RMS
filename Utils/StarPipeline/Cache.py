@@ -916,11 +916,15 @@ def createMinimalArchive(file_name,
     minimal_archive_suffix = minimal_archive_suffix or MINIMAL_ARCHIVE_SUFFIX
     cached_path = None
 
+    download_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     with tempfile.TemporaryDirectory() as temp_download_directory:
         temp_downloaded_path = downloadFilenameTo(file_name, temp_download_directory, remote_path_template=remote_path_template)
+        download_size_mb = os.path.getsize(temp_downloaded_path) / (1024 * 1024) if temp_downloaded_path is not None else 0
+        download_end_time = datetime.datetime.now(tz=datetime.timezone.utc)
         if temp_downloaded_path is None:
-            return None
+            return None, None, None, None
         with tempfile.TemporaryDirectory() as temp_extract_directory:
+            archive_preparation_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
             temp_extracted_path = extractTo(temp_downloaded_path, temp_extract_directory)
             with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
                 minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name, temp_extracted_path, minimal_archive_files_directory)
@@ -932,8 +936,13 @@ def createMinimalArchive(file_name,
                         local_path_template=local_path_template,
                         minimal_archive_suffix=minimal_archive_suffix,
                     )
+        archive_preparation_end_time = datetime.datetime.now(tz=datetime.timezone.utc)
 
-    return cached_path
+    download_seconds = (download_end_time  - download_start_time).total_seconds()
+    archive_preparation_seconds = (archive_preparation_end_time - archive_preparation_start_time).total_seconds()
+
+
+    return cached_path, download_seconds, download_size_mb, archive_preparation_seconds
 
 if __name__ == "__main__":
 
@@ -1012,41 +1021,6 @@ if __name__ == "__main__":
     local_path_template = cml_args.local_path_template or LOCAL_PATH_TEMPLATE
     minimal_archive_suffix = cml_args.minimal_archive_suffix or MINIMAL_ARCHIVE_SUFFIX
 
-    inbox_files_list = sortFilesByTime(os.listdir("/archive/inbox"))
-    while inbox_files_list:
-        for file_name in inbox_files_list:
-            local_path = filenameToLocalPath(
-                file_name,
-                local_path_template=local_path_template,
-                minimal_archive_suffix=minimal_archive_suffix,
-            )
-            if os.path.exists(local_path):
-                log.info(f"{file_name} already exists in cache, deleting.")
-                os.unlink(local_path)
-                continue
-
-            log.info(f"Found {file_name}, processing from inbox.")
-
-            inbox_file_path = os.path.join("/archive/inbox", file_name)
-            with tempfile.TemporaryDirectory() as temp_extract_directory:
-                temp_extracted_path = extractTo(inbox_file_path, temp_extract_directory)
-                log.info(f"Removing {inbox_file_path}")
-                os.unlink(inbox_file_path)
-                with tempfile.TemporaryDirectory() as minimal_archive_files_directory:
-                    minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name,
-                                                                                          temp_extracted_path,
-                                                                                          minimal_archive_files_directory)
-                    with tempfile.TemporaryDirectory() as archive_preparation_directory:
-                        archive_path = makeMinimalArchive(file_name, archive_preparation_directory,
-                                                          minimal_archived_files_directory_path,
-                                                          minimal_archive_suffix)
-                        cached_path = moveToCache(
-                            file_name,
-                            archive_path,
-                            local_path_template=local_path_template,
-                            minimal_archive_suffix=minimal_archive_suffix,
-                        )
-        inbox_files_list = sortFilesByTime(os.listdir("/archive/inbox"))
 
     files_found = 0
 
@@ -1086,26 +1060,31 @@ if __name__ == "__main__":
         this_archive_time = datetime.datetime.strptime(date_field + time_field, "%Y%m%d%H%M%S").replace(
             tzinfo=datetime.timezone.utc)
 
-        message = ""
-        message += f"Downloading {file_to_download} archives forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
-        message += f" {files_to_download} archives remaining at {time_per_download:.0f} seconds per archive. "
-        message += f"{hours_behind} hours behind real time."
-        time_now = datetime.datetime.now(tz=datetime.timezone.utc)
-        elapsed_seconds_clock_time = (time_now - download_start_time).total_seconds()
-        elapsed_seconds_archive_downloading_time = (this_archive_time - first_archive_time).total_seconds()
 
-        if elapsed_seconds_archive_downloading_time > 0:
-            relative_speed = elapsed_seconds_archive_downloading_time / elapsed_seconds_clock_time
-            message += f" Relative speed {relative_speed:.2f}."
-
-        log.info(message)
-        local_path = createMinimalArchive(
+        download_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+        local_path, download_seconds, download_size_mb, archive_time_seconds = createMinimalArchive(
             file_to_download,
             remote_path_template=remote_path_template,
             local_path_template=local_path_template,
             minimal_archive_suffix=minimal_archive_suffix,
         )
         downloaded_count +=1
+        time_now = datetime.datetime.now(tz=datetime.timezone.utc)
+        elapsed_seconds_clock_time = (time_now - download_start_time).total_seconds()
+        elapsed_seconds_archive_downloading_time = (this_archive_time - first_archive_time).total_seconds()
+        data_rate = download_size_mb / download_seconds if download_seconds > 0 else 0
+
+        message = ""
+        message += f"Downloaded {file_to_download} at {data_rate}MB/s {download_seconds}/{archive_time_seconds} (dl/arc) forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
+        message += f" {files_to_download} archives remaining at {time_per_download:.0f} seconds per archive. "
+        message += f"{hours_behind} hours behind real time."
+        if elapsed_seconds_archive_downloading_time > 0:
+            relative_speed = elapsed_seconds_archive_downloading_time / elapsed_seconds_clock_time
+            message += f" Relative speed {relative_speed:.2f}."
+
+
+        log.info(message)
+
         time_now = datetime.datetime.now(tz=datetime.timezone.utc)
         elapsed_time = time_now - download_start_time
         time_per_download = elapsed_time.total_seconds() / downloaded_count
