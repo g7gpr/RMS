@@ -14,6 +14,7 @@ from RMS.Routines.SatellitePositions import (
     SatellitePredictor,
     SKYFIELD_AVAILABLE,
     _isNightAt,
+    _aboveLocalHorizon,
     _satellitePhaseAngles,
 )
 from RMS.Formats.Platepar import Platepar
@@ -35,6 +36,11 @@ class TestSatellitePositions(unittest.TestCase):
             datetime.datetime(2023, 12, 21, 12, tzinfo=utc)))
         self.assertFalse(_isNightAt(89.9, 0.0, 0.0,
             datetime.datetime(2023, 6, 21, 12, tzinfo=utc)))
+
+    def test_above_local_horizon(self):
+        np.testing.assert_array_equal(
+            _aboveLocalHorizon(np.array([-4.8, 0.0, 0.1])),
+            [False, False, True])
 
     def test_satellite_phase_angles(self):
         class FakePosition:

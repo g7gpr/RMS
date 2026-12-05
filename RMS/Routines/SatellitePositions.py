@@ -37,6 +37,12 @@ def _isNightAt(lat, lon, elev, when_utc):
     return float(sun.alt) < float(observer.horizon)
 
 
+def _aboveLocalHorizon(altitude_degrees):
+    """Return a mask for satellite samples above the station's geometric horizon."""
+
+    return np.asarray(altitude_degrees) > 0.0
+
+
 def _satellitePhaseAngles(satellite, times, observer, ephemeris):
     """Return geometric Sun-satellite-observer phase angles in degrees."""
 
@@ -595,7 +601,7 @@ class SatellitePredictor:
         for sat in satellites:
             try:
                 altitude = (sat - self.observer).at(times).altaz()[0].degrees
-                if np.any(altitude > -5):
+                if np.any(_aboveLocalHorizon(altitude)):
                     valid_sats.append(sat)
             except Exception:
                 continue
@@ -629,7 +635,7 @@ class SatellitePredictor:
 
                 self.eph = SatellitePredictor._eph
                 
-                sunlit = night.copy()
+                sunlit = night & _aboveLocalHorizon(elevation_degrees)
                 if self.eph:
                      try:
                          sunlit &= topocentric.is_sunlit(self.eph)
