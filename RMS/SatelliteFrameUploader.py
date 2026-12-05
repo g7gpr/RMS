@@ -295,6 +295,105 @@ def _collectTransitFrames(data_dir, norad, image_paths):
     return satellite_dir, destinations
 
 
+def _checkSatelliteVisibility(frame_items, track):
+    """Look for a bright, moving signal near the predicted satellite positions."""
+
+    import cv2
+
+    track_times = (np.asarray(track["time"], dtype=float) - UNIX_EPOCH_JD) * 86400.0
+    track_x = np.asarray(track["x"], dtype=float)
+    track_y = np.asarray(track["y"], dtype=float)
+    usable_track = np.isfinite(track_times) & np.isfinite(track_x) & np.isfinite(track_y)
+    track_times = track_times[usable_track]
+    track_x = track_x[usable_track]
+    track_y = track_y[usable_track]
+    if len(track_times) < 2:
+        return False, 0, 0, 0.0
+
+    order = np.argsort(track_times)
+    track_times = track_times[order]
+    track_x = track_x[order]
+    track_y = track_y[order]
+    observations = []
+
+    for frame_time, frame_path in frame_items:
+        if frame_time < track_times[0] - 1.0 or frame_time > track_times[-1] + 1.0:
+            continue
+
+        image = cv2.imread(frame_path, cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            raise IOError("Could not read satellite transit frame: {}".format(frame_path))
+
+        expected_x = float(np.interp(frame_time, track_times, track_x))
+        expected_y = float(np.interp(frame_time, track_times, track_y))
+        detail = image.astype(np.float32) - cv2.GaussianBlur(
+            image, (0, 0), sigmaX=4.0).astype(np.float32)
+        response = cv2.blur(detail, (3, 3))
+
+        center_x = int(round(expected_x))
+        center_y = int(round(expected_y))
+        search_radius = 8
+        x0 = max(0, center_x - search_radius)
+        x1 = min(image.shape[1], center_x + search_radius + 1)
+        y0 = max(0, center_y - search_radius)
+        y1 = min(image.shape[0], center_y + search_radius + 1)
+        if x0 >= x1 or y0 >= y1:
+            continue
+
+        local_response = response[y0:y1, x0:x1]
+        peak_y, peak_x = np.unravel_index(np.argmax(local_response), local_response.shape)
+        peak_x += x0
+        peak_y += y0
+
+        yy, xx = np.ogrid[:image.shape[0], :image.shape[1]]
+        radius_squared = (xx - expected_x) ** 2 + (yy - expected_y) ** 2
+        background = detail[(radius_squared >= 10 ** 2) & (radius_squared <= 18 ** 2)]
+        if len(background) < 20:
+            continue
+
+        background_median = float(np.median(background))
+        noise = max(1.4826 * float(np.median(np.abs(background - background_median))), 1.0)
+        contrast = float(response[peak_y, peak_x]) - background_median
+        snr = contrast / noise
+        observations.append({
+            "time": frame_time,
+            "x": float(peak_x),
+            "y": float(peak_y),
+            "expected_x": expected_x,
+            "expected_y": expected_y,
+            "snr": snr,
+            "contrast": contrast,
+        })
+
+    detections = [
+        observation for observation in observations
+        if observation["snr"] >= 5.0 and observation["contrast"] >= 8.0
+    ]
+    visible = False
+    for index, first in enumerate(detections):
+        for second in detections[index + 1:]:
+            expected_motion = np.hypot(
+                second["expected_x"] - first["expected_x"],
+                second["expected_y"] - first["expected_y"])
+            offset_difference = np.hypot(
+                (second["x"] - second["expected_x"])
+                - (first["x"] - first["expected_x"]),
+                (second["y"] - second["expected_y"])
+                - (first["y"] - first["expected_y"]))
+            if expected_motion >= 2.0 and offset_difference <= 5.0:
+                visible = True
+                break
+        if visible:
+            break
+
+    return (
+        visible,
+        len(detections),
+        len(observations),
+        max((observation["snr"] for observation in observations), default=0.0),
+    )
+
+
 class SatelliteFrameUploader(multiprocessing.Process):
     """Monitor completed satellite transits and collect their saved images locally."""
 
@@ -504,16 +603,34 @@ class SatelliteFrameUploader(multiprocessing.Process):
                         if prior_event is not None:
                             continue
 
-                        image_paths = [
-                            path for timestamp, path in frame_paths
+                        image_items = [
+                            (timestamp, path) for timestamp, path in frame_paths
                             if start_epoch - 1.0 <= timestamp <= end_epoch + 1.0
                         ]
-                        if not image_paths:
+                        if not image_items:
                             continue
 
                         log.info("Detected satellite transit for NORAD %s", norad)
                         satellite_dir, _ = _collectTransitFrames(
-                            self.config.data_dir, norad, image_paths)
+                            self.config.data_dir, norad, [path for _, path in image_items])
+                        saved_items = [
+                            (timestamp, os.path.join(satellite_dir, os.path.basename(path)))
+                            for timestamp, path in image_items
+                        ]
+                        visible, detections, checked, max_snr = _checkSatelliteVisibility(
+                            saved_items, track)
+                        if visible:
+                            visibility = "visible"
+                        elif detections:
+                            visibility = "possible signal, not confirmed"
+                        elif not checked:
+                            visibility = "not assessed (no frames aligned to track)"
+                        else:
+                            visibility = "not detected"
+                        log.info(
+                            "Satellite %s (NORAD %s) visibility check: %s "
+                            "(%d signal frames of %d checked, maximum SNR %.1f)",
+                            track["name"], norad, visibility, detections, checked, max_snr)
 
                         events.append({
                             "norad": norad,
@@ -524,7 +641,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
                                   if float(event.get("end", 0)) >= time.time() - STATE_MAX_AGE_SECONDS]
                         _saveState(state_path, events)
                         log.info("Collected %d frames for satellite %s (NORAD %s) in %s",
-                                 len(image_paths), track["name"], norad, satellite_dir)
+                                 len(image_items), track["name"], norad, satellite_dir)
 
             except Exception:
                 log.exception("Satellite frame monitoring iteration failed")
