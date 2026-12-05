@@ -277,6 +277,20 @@ def _saveState(path, events):
             os.remove(temporary_path)
 
 
+def _writeFileAtomically(path, contents, prefix):
+    directory = os.path.dirname(path)
+    fd, temporary_path = tempfile.mkstemp(prefix=prefix, dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
+
+
 def _collectTransitFrames(data_dir, norad, image_paths):
     """Copy transit images into the satellite-specific capture directory."""
 
@@ -462,6 +476,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         with response:
             contents = response.read()
             server_timestamp = response.headers.get("Last-Modified")
+            download_time = datetime.datetime.now(UTC)
 
         if (server_timestamp and server_timestamp == last_modified
                 and os.path.isfile(json_path)):
@@ -479,16 +494,17 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     return False
 
         os.makedirs(os.path.dirname(json_path), exist_ok=True)
-        fd, temporary_path = tempfile.mkstemp(prefix=".reentries.json_", dir=os.path.dirname(json_path))
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(contents)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary_path, json_path)
-        finally:
-            if os.path.exists(temporary_path):
-                os.remove(temporary_path)
+        archive_stamp = download_time.strftime("%Y%m%d_%H%M%S")
+        archive_path = os.path.join(
+            os.path.dirname(json_path), "reentries_{}.json".format(archive_stamp))
+        suffix = 1
+        while os.path.exists(archive_path):
+            archive_path = os.path.join(
+                os.path.dirname(json_path),
+                "reentries_{}_{:02d}.json".format(archive_stamp, suffix))
+            suffix += 1
+        _writeFileAtomically(archive_path, contents, ".reentries_archive_")
+        _writeFileAtomically(json_path, contents, ".reentries.json_")
 
         if server_timestamp:
             os.utime(json_path, (timestamp, timestamp))
