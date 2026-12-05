@@ -1068,7 +1068,7 @@ if __name__ == "__main__":
         )
         downloaded_count +=1
         time_now = datetime.datetime.now(tz=datetime.timezone.utc)
-        elapsed_seconds_clock_time = (time_now - this_download_start_time).total_seconds()
+        elapsed_seconds_clock_time = (time_now - download_start_time).total_seconds()
         elapsed_seconds_archive_downloading_time = (this_archive_time - first_archive_time).total_seconds()
         data_rate = download_size_mb / download_seconds if download_seconds > 0 else 0
 
