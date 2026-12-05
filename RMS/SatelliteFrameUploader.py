@@ -186,9 +186,9 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
 
     transits.sort(key=lambda transit: transit["entry"])
     for transit in transits:
-        log.info("NORAD ID %s, Name %s", transit["norad"], transit["name"])
-        log.info("AOS   %s", transit["entry"].isoformat(timespec="seconds"))
-        log.info("LOS   %s", transit["exit"].isoformat(timespec="seconds"))
+        log.info("NORAD ID %s %s", transit["norad"], transit["name"])
+        log.info("\tAOS %s", transit["entry"].isoformat(timespec="seconds"))
+        log.info("\tLOS %s", transit["exit"].isoformat(timespec="seconds"))
 
         if (transit["closest_approach_km"] is None
                 or transit["max_elevation_degrees"] is None):
