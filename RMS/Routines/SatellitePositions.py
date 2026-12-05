@@ -607,6 +607,7 @@ class SatellitePredictor:
                 # Propagate for all times
                 topocentric = (sat - self.observer).at(times)
                 ra, dec, distance = topocentric.radec()
+                elevation_degrees = topocentric.altaz()[0].degrees
                 
                 ra_degs = ra._degrees
                 dec_degs = dec._degrees
@@ -645,6 +646,8 @@ class SatellitePredictor:
                 ra_degs = ra_degs[sunlit]
                 dec_degs = dec_degs[sunlit]
                 jds_utc_subset = times.ut1[sunlit] 
+                distance_subset = distance.km[sunlit]
+                elevation_subset = elevation_degrees[sunlit]
                 phase_angle_subset = None
                 if self.eph:
                     phase_angle_subset = _satellitePhaseAngles(
@@ -667,6 +670,8 @@ class SatellitePredictor:
                     ra_degs = ra_degs[inside]
                     dec_degs = dec_degs[inside]
                     jds_utc_subset = jds_utc_subset[inside]
+                    distance_subset = distance_subset[inside]
+                    elevation_subset = elevation_subset[inside]
                     if phase_angle_subset is not None:
                         phase_angle_subset = phase_angle_subset[inside]
 
@@ -704,6 +709,8 @@ class SatellitePredictor:
                         phase_angle = (
                             phase_angle_subset[inside_mask]
                             if phase_angle_subset is not None else None)
+                        distance_clipped = distance_subset[inside_mask]
+                        elevation_clipped = elevation_subset[inside_mask]
 
                         visible_tracks.append({
                             "name": sat.name,
@@ -714,6 +721,8 @@ class SatellitePredictor:
                             "ra": ra_clipped,
                             "dec": dec_clipped,
                             "phase_angle": phase_angle,
+                            "distance_km": distance_clipped,
+                            "elevation_degrees": elevation_clipped,
                             
                         })
                         

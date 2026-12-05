@@ -122,12 +122,29 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
             phase_angles = np.asarray(phase_angles, dtype=float)
             if len(phase_angles) != len(times):
                 phase_angles = None
+        distances = track.get("distance_km")
+        if distances is not None:
+            distances = np.asarray(distances, dtype=float)
+            if len(distances) != len(times):
+                distances = None
+        elevations = track.get("elevation_degrees")
+        if elevations is not None:
+            elevations = np.asarray(elevations, dtype=float)
+            if len(elevations) != len(times):
+                elevations = None
 
         transit_times = np.split(times, breaks)
         transit_phase_angles = (
             np.split(phase_angles, breaks) if phase_angles is not None
             else [None] * len(transit_times))
-        for transit, transit_angles in zip(transit_times, transit_phase_angles):
+        transit_distances = (
+            np.split(distances, breaks) if distances is not None
+            else [None] * len(transit_times))
+        transit_elevations = (
+            np.split(elevations, breaks) if elevations is not None
+            else [None] * len(transit_times))
+        for transit, transit_angles, transit_ranges, transit_elevations in zip(
+                transit_times, transit_phase_angles, transit_distances, transit_elevations):
             if len(transit) < 2:
                 continue
             entry = datetime.datetime.fromtimestamp(
@@ -144,6 +161,15 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
                     max_phase_angle = None
             else:
                 max_phase_angle = None
+            valid_ranges = (
+                transit_ranges[np.isfinite(transit_ranges)]
+                if transit_ranges is not None else [])
+            closest_approach_km = min(valid_ranges) if len(valid_ranges) else None
+            valid_elevations = (
+                transit_elevations[np.isfinite(transit_elevations)]
+                if transit_elevations is not None else [])
+            max_elevation_degrees = (
+                max(valid_elevations) if len(valid_elevations) else None)
 
             transits.append({
                 "norad": norad,
@@ -152,6 +178,8 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
                 "exit": exit_time,
                 "max_brightness": max_brightness,
                 "max_phase_angle": max_phase_angle,
+                "closest_approach_km": closest_approach_km,
+                "max_elevation_degrees": max_elevation_degrees,
             })
 
             transit_count += 1
@@ -159,8 +187,17 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
     transits.sort(key=lambda transit: transit["entry"])
     for transit in transits:
         log.info("NORAD ID %s, Name %s", transit["norad"], transit["name"])
-        log.info(f"AOS   {transit['entry'].isoformat(timespec='seconds')}")
-        log.info(f"LOS   {transit['exit'].isoformat(timespec='seconds')}")
+        log.info(
+            "AOS   %s  LOS   %s",
+            transit["entry"].isoformat(timespec="seconds"),
+            transit["exit"].isoformat(timespec="seconds"))
+        if (transit["closest_approach_km"] is None
+                or transit["max_elevation_degrees"] is None):
+            log.info("Closest approach / maximum elevation: unavailable")
+        else:
+            log.info(
+                "Closest approach: %.1f km; maximum elevation: %.1f deg",
+                transit["closest_approach_km"], transit["max_elevation_degrees"])
         if transit["max_brightness"] is None:
             log.info("Max relative brightness (Lambertian, 1=full phase): unavailable")
         else:
