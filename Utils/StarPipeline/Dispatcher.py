@@ -289,7 +289,6 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
 
         while actual_queue_depth < queue_depth and job_idx < len(available_jobs_list):
             (queue_dir / available_jobs_list[job_idx]).touch()
-            print(f"Added {available_jobs_list[job_idx]} for worker {os.path.basename(queue_dir)}")
             actual_queue_depth += 1
             job_idx += 1
             jobs_added += 1
@@ -297,10 +296,6 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
     if jobs_added > 0:
         waiting_jobs_count -= jobs_added
 
-        print(f"{jobs_added} jobs dispatched to workers, {waiting_jobs_count} jobs waiting.")
-    else:
-        #print(f"No jobs dispatched to workers, {waiting_jobs_count} jobs waiting.")
-        pass
     return waiting_jobs_count, jobs_added
 
 
@@ -540,7 +535,8 @@ if __name__ == "__main__":
                 initial_jobs_processed = jobs_processed
             else:
                 seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
-                message += f" Work rate is {seconds_per_job} seconds per job."
+                completion_date = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=seconds_per_job * waiting_jobs)
+                message += f" {seconds_per_job} seconds per job. Completion {completion_date}."
             print(message)
         updateProcessedSessions(
             processed_sessions,
