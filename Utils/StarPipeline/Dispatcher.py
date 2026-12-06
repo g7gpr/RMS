@@ -301,7 +301,7 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
     if jobs_added > 0:
         waiting_jobs_count -= jobs_added
 
-    return waiting_jobs_count, jobs_added, sortFilesByTime(jobs_added_list)
+    return waiting_jobs_count, jobs_added, sortFilesByTime(jobs_added_list), len(queued_jobs)
 
 
 
@@ -525,7 +525,7 @@ if __name__ == "__main__":
             queues_dir=cml_args.queues_dir,
             registrations_dir=cml_args.registrations_dir,
         )
-        waiting_jobs, issued_jobs, jobs_added_list = populateJobQueues(
+        waiting_jobs, issued_jobs, jobs_added_list, queued_jobs = populateJobQueues(
             work_list,
             processed_sessions,
             queue_depth=5,
@@ -547,7 +547,7 @@ if __name__ == "__main__":
         if issued_jobs or waiting_jobs == 0:
 
             work_list = getArchiveList(cache_path)
-            message = f"Found {len(work_list)} archives in cache, {jobs_processed} processed with {waiting_jobs} waiting jobs."
+            message = f"Found {len(work_list)} archives in cache, {jobs_processed - queued_jobs} processed with {waiting_jobs} waiting jobs."
             if cml_args.reverse:
                 work_list.reverse()
             if first_iteration:
