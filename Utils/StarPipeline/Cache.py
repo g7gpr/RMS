@@ -539,7 +539,7 @@ def getRemoteFilesSet(station_coordinates_json_url=None,
 
     return remote_files_set
 
-def loadRemoteFileJson(remote_file_json_path=None):
+def loadRemoteFileJson(remote_file_json_path=None, country_code=None):
     """Load a cached remote archive manifest.
 
     Keyword arguments:
@@ -557,8 +557,16 @@ def loadRemoteFileJson(remote_file_json_path=None):
     if not os.path.exists(remote_file_json_path):
         return set()
 
+    filtered_file_list = []
     with open(remote_file_json_path) as f:
-        return set(json.load(f))
+        remote_files = json.load(f)
+        if country_code == "":
+            return set(remote_files)
+        for f in remote_files:
+            if f.upper().startswith(country_code.upper()):
+                filtered_file_list.append(f)
+
+        return set(filtered_file_list)
 
 def buildRemoteFileJson(remote_file_json_path=None,
                         station_coordinates_json_url=None,
@@ -1002,7 +1010,7 @@ if __name__ == "__main__":
 
     else:
         try:
-            remote_file_set = loadRemoteFileJson(remote_file_json_path=remote_file_json_path)
+            remote_file_set = loadRemoteFileJson(remote_file_json_path=remote_file_json_path, country_code=country_code)
         except:
             log.info(f"Unable to load {remote_file_json_path}, rebuilding.")
             remote_file_set = buildRemoteFileJson(remote_file_json_path=remote_file_json_path,
@@ -1022,9 +1030,11 @@ if __name__ == "__main__":
     minimal_archive_suffix = cml_args.minimal_archive_suffix or MINIMAL_ARCHIVE_SUFFIX
 
 
+
     files_found = 0
 
     for file_name in remote_file_list:
+
         local_path = filenameToLocalPath(
             file_name,
             local_path_template=local_path_template,
