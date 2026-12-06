@@ -541,7 +541,7 @@ if __name__ == "__main__":
             else:
                 seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
                 message += f" Work rate is {seconds_per_job} seconds per job."
-        print(message)
+            print(message)
         updateProcessedSessions(
             processed_sessions,
             queues_dir=cml_args.queues_dir,
