@@ -491,6 +491,7 @@ if __name__ == "__main__":
 
     processed_sessions_file.touch(exist_ok=True)
 
+    print("Reading processed sessions file...")
     with open(processed_sessions_file) as f:
         processed_sessions = {
             line.strip()
@@ -498,6 +499,7 @@ if __name__ == "__main__":
             if line.strip()
         }
 
+    print("Getting archive list...")
     work_list = getArchiveList(cache_path)
     if cml_args.reverse:
         work_list.reverse()
@@ -505,6 +507,7 @@ if __name__ == "__main__":
 
     last_queue_cleanup = datetime.datetime.now(tz=datetime.timezone.utc)
 
+    print("Starting dispatcher loop...")
     while True:
         createJobQueues(
             queues_dir=cml_args.queues_dir,
@@ -526,7 +529,7 @@ if __name__ == "__main__":
         if issued_jobs or waiting_jobs == 0:
             print("Checking for new work...")
             work_list = getArchiveList(cache_path)
-            print(f"Found {len(work_list)} archives in cache, {work_list - waiting_jobs} processed with {waiting_jobs} waiting jobs")
+            print(f"Found {len(work_list)} archives in cache, {len(work_list) - waiting_jobs} processed with {waiting_jobs} waiting jobs")
             if cml_args.reverse:
                 work_list.reverse()
 
