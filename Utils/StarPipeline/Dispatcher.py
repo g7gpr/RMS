@@ -545,7 +545,7 @@ if __name__ == "__main__":
             filename_time_elapsed = last_job_added_filename_time - first_job_added_filename_time
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
-            print("Checking for new work...")
+
             work_list = getArchiveList(cache_path)
             message = f"Found {len(work_list)} archives in cache, {jobs_processed} processed with {waiting_jobs} waiting jobs."
             if cml_args.reverse:
