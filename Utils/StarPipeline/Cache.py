@@ -1085,6 +1085,10 @@ if __name__ == "__main__":
         time_now = datetime.datetime.now(tz=datetime.timezone.utc)
         elapsed_time = time_now - download_start_time
         time_per_download = elapsed_time.total_seconds() / downloaded_count
+        this_archive_time = datetime.datetime.strptime(date_field + time_field, "%Y%m%d%H%M%S").replace(
+            tzinfo=datetime.timezone.utc)
+
+        hours_behind = round((time_now - this_archive_time).total_seconds() / 3600.0)
 
         message = ""
         message += f"Downloaded {file_to_download} {download_size_mb:.0f}Mb at {data_rate:.2f}MB/s {download_seconds:.1f}/{archive_time_seconds:.1f} (dl/arc) forecast completion at {forecast_completion_time:%Y-%m-%d %H:%M:%S}"
