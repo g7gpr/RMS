@@ -362,7 +362,7 @@ def updateProcessedSessions(
             if job_name not in processed_sessions:
 
                 processed_sessions.add(job_name)
-                print(f"Completed {job_name}")
+
 
                 Path(processed_sessions_file).parent.mkdir(
                     parents=True,
