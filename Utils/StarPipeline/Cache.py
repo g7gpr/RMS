@@ -53,6 +53,7 @@ MINIMAL_ARCHIVE_SUFFIX = "minimal.tar.bz2"
 
 # Extraction dir
 EXTRACTION_DIR = os.path.expanduser("~/extraction")
+os.makedirs(EXTRACTION_DIR, exist_ok=True)
 
 log = getLogger("rmslogger")
 
