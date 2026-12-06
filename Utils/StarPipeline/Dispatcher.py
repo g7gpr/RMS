@@ -263,7 +263,7 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
 
         for job in queue_dir.iterdir():
 
-            if job.is_file() and not job.endswith(".completed"):
+            if job.is_file() and not job.name.endswith(".completed"):
                 queued_jobs.add(job.name)
 
     # Filter out completed and already queued jobs
