@@ -278,6 +278,8 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
     job_idx = 0
 
     jobs_added = 0
+    jobs_added_list = []
+
     for queue_dir in Path(queues_dir).iterdir():
 
         if not queue_dir.is_dir():
@@ -286,7 +288,7 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
         actual_queue_depth = len(list(queue_dir.iterdir()))
 
 
-        jobs_added_list = []
+
         while actual_queue_depth < queue_depth and job_idx < len(available_jobs_list):
             job_to_add = queue_dir / available_jobs_list[job_idx]
             job_to_add.touch()
