@@ -91,7 +91,8 @@ def _lambertianPhaseFunction(phase_angle_degrees):
     return (np.sin(phase_angle) + (np.pi - phase_angle) * np.cos(phase_angle)) / np.pi
 
 
-def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
+def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None,
+                         transits_out=None):
     """Log predicted nighttime FOV entries and exits for the next day."""
 
     start = now or datetime.datetime.now(UTC)
@@ -185,6 +186,9 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
             transit_count += 1
 
     transits.sort(key=lambda transit: transit["entry"])
+    if transits_out is not None:
+        transits_out.extend(transits)
+
     for transit in transits:
         log.info("NORAD ID %s %s", transit["norad"], transit["name"])
         log.info("\tAOS %s", transit["entry"].isoformat(timespec="seconds"))
@@ -210,6 +214,65 @@ def _logUpcomingTransits(platepar, satellites, norad_by_name, now=None):
                  TRANSIT_SCHEDULE_HOURS)
 
     return [transit["exit"] for transit in transits]
+
+
+def _writeUpcomingTransitReport(data_dir, transits, now=None):
+    """Atomically write a watch-friendly report of upcoming satellite passes."""
+
+    now = now or datetime.datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    now = now.astimezone(UTC)
+    end = now + datetime.timedelta(hours=TRANSIT_SCHEDULE_HOURS)
+    upcoming = sorted(
+        (transit for transit in transits
+         if transit["exit"] > now and transit["entry"] <= end),
+        key=lambda transit: transit["entry"])
+
+    name_width = max(
+        [4] + [min(32, len(str(transit["name"]))) for transit in upcoming])
+    lines = [
+        "Satellite visibility forecast (UTC), updated {}".format(
+            now.strftime("%Y-%m-%d %H:%M:%S")),
+        "Brightness is relative Lambertian phase (1.000 = full phase).",
+        ("{:>8}  {:<{name_width}}  {:>8}  {:<19}  {:<19}  {:>10}  {:>11}  {:>10}"
+         .format("NORAD ID", "NAME", "UNTIL AOS", "AOS", "LOS", "MAX EL (deg)",
+                 "MIN DIST (km)", "BRIGHTNESS", name_width=name_width)),
+    ]
+
+    for transit in upcoming:
+        remaining_until_aos = max(0, (transit["entry"] - now).total_seconds())
+        seconds_until_aos = int(remaining_until_aos)
+        if seconds_until_aos < remaining_until_aos:
+            seconds_until_aos += 1
+        hours, remainder = divmod(seconds_until_aos, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        until_aos = "NOW" if seconds_until_aos == 0 else (
+            "{:02d}:{:02d}:{:02d}".format(hours, minutes, seconds))
+        max_elevation = transit["max_elevation_degrees"]
+        min_distance = transit["closest_approach_km"]
+        brightness = transit["max_brightness"]
+        lines.append(
+            "{:>8}  {:<{name_width}}  {:>8}  {:<19}  {:<19}  {:>10}  {:>11}  {:>10}"
+            .format(
+                str(transit["norad"]),
+                str(transit["name"])[:name_width],
+                until_aos,
+                transit["entry"].astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+                transit["exit"].astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+                "{:.1f}".format(max_elevation) if max_elevation is not None else "N/A",
+                "{:.1f}".format(min_distance) if min_distance is not None else "N/A",
+                "{:.3f}".format(brightness) if brightness is not None else "N/A",
+                name_width=name_width))
+
+    if not upcoming:
+        lines.append("No anticipated passes in the next 24 hours.")
+
+    report_path = os.path.abspath(os.path.expanduser(
+        os.path.join(data_dir, "url_tracking.txt")))
+    os.makedirs(os.path.dirname(report_path), exist_ok=True)
+    _writeFileAtomically(report_path, ("\n".join(lines) + "\n").encode("utf-8"),
+                         ".url_tracking_")
 
 
 def _nextTransitScheduleDelay(now, predicted_exits):
@@ -574,6 +637,7 @@ class SatelliteFrameUploader(multiprocessing.Process):
         platepar.read(platepar_path, use_flat=False)
         satellites = []
         norad_by_name = {}
+        upcoming_transits = []
         tle_mtime = None
         platepar_mtime = os.path.getmtime(platepar_path)
         events = _loadState(state_path)
@@ -593,6 +657,8 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     self._refreshJsonFile(json_path)
 
                 if not os.path.isfile(json_path):
+                    _writeUpcomingTransitReport(
+                        self.config.data_dir, upcoming_transits, now=datetime.datetime.now(UTC))
                     time.sleep(SCAN_INTERVAL_SECONDS)
                     continue
 
@@ -602,19 +668,23 @@ class SatelliteFrameUploader(multiprocessing.Process):
                     satellites, norad_by_name = _readReentryTLEs(json_path)
                     tle_mtime = current_tle_mtime
                     log.info("Loaded %d satellite TLEs from %s", len(satellites), json_path)
+                    upcoming_transits = []
                     next_schedule_run = 0
 
                 if current_platepar_mtime != platepar_mtime:
                     platepar = Platepar()
                     platepar.read(platepar_path, use_flat=False)
                     platepar_mtime = current_platepar_mtime
+                    upcoming_transits = []
                     next_schedule_run = 0
 
                 schedule_started = time.monotonic()
                 if satellites and schedule_started >= next_schedule_run:
                     schedule_now = datetime.datetime.now(UTC)
+                    upcoming_transits = []
                     predicted_exits = _logUpcomingTransits(
-                        platepar, satellites, norad_by_name, now=schedule_now)
+                        platepar, satellites, norad_by_name, now=schedule_now,
+                        transits_out=upcoming_transits)
                     schedule_delay = _nextTransitScheduleDelay(schedule_now, predicted_exits)
                     next_schedule_run = schedule_started + schedule_delay
 
@@ -697,6 +767,12 @@ class SatelliteFrameUploader(multiprocessing.Process):
 
             except Exception:
                 log.exception("Satellite frame monitoring iteration failed")
+
+            try:
+                _writeUpcomingTransitReport(
+                    self.config.data_dir, upcoming_transits, now=datetime.datetime.now(UTC))
+            except Exception:
+                log.exception("Failed to update satellite tracking report")
 
             time.sleep(SCAN_INTERVAL_SECONDS)
 
