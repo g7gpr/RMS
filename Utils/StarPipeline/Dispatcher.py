@@ -505,6 +505,7 @@ if __name__ == "__main__":
     last_queue_cleanup = datetime.datetime.now(tz=datetime.timezone.utc)
 
     print("Starting dispatcher loop...")
+    hours_behind = 0
     dispatcher_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     first_iteration = True
     while True:
