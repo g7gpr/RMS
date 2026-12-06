@@ -547,7 +547,7 @@ if __name__ == "__main__":
         if issued_jobs or waiting_jobs == 0:
 
             work_list = getArchiveList(cache_path)
-            message = f"Found {len(work_list)} archives in cache, {jobs_processed} processed with {waiting_jobs} waiting jobs."
+            message = f"Found {len(work_list)} archives in cache, {jobs_processed} processed, {queued_jobs} queued, with {waiting_jobs} waiting jobs."
             if cml_args.reverse:
                 work_list.reverse()
             if first_iteration:
