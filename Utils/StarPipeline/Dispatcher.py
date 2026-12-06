@@ -531,6 +531,7 @@ if __name__ == "__main__":
 
 
         jobs_processed = len(work_list) - waiting_jobs
+        print(f"Jobs added list {jobs_added_list}")
         if jobs_added_list:
             _, date_field, time_field, _, _, _ = parseFilename(jobs_added_list[-1])
             last_job_added_filename_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S")
