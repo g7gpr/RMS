@@ -294,6 +294,7 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
             job_idx += 1
             jobs_added += 1
             jobs_added_list.append(os.path.basename(job_to_add))
+            print(job_to_add, jobs_added_list)
 
     if jobs_added > 0:
         waiting_jobs_count -= jobs_added
