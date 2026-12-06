@@ -511,6 +511,7 @@ if __name__ == "__main__":
     dispatcher_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     first_job_added_filename_time = None
     first_iteration = True
+    filename_time_elapsed = datetime.timedelta(0)
     while True:
         createJobQueues(
             queues_dir=cml_args.queues_dir,
