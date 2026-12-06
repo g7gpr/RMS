@@ -536,7 +536,7 @@ if __name__ == "__main__":
             else:
                 seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
                 completion_date = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=seconds_per_job * waiting_jobs)
-                message += f" {seconds_per_job} seconds per job. Completion {completion_date}."
+                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}."
             print(message)
         updateProcessedSessions(
             processed_sessions,
