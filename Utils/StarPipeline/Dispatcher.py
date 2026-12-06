@@ -536,7 +536,7 @@ if __name__ == "__main__":
         jobs_processed = len(work_list) - waiting_jobs
         print(f"Jobs added list {jobs_added_list}")
         if jobs_added_list:
-            _, date_field, time_field, _, _, _ = parseFilename(jobs_added_list[-1])
+            _, _, date_field, time_field, _, _ = parseFilename(jobs_added_list[-1])
             last_job_added_filename_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S")
             print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()}")
             hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_filename_time).total_seconds() / 3600
