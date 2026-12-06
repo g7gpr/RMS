@@ -508,6 +508,8 @@ if __name__ == "__main__":
     last_queue_cleanup = datetime.datetime.now(tz=datetime.timezone.utc)
 
     print("Starting dispatcher loop...")
+    dispatcher_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+    first_iteration = True
     while True:
         createJobQueues(
             queues_dir=cml_args.queues_dir,
@@ -525,14 +527,21 @@ if __name__ == "__main__":
             queues_dir=cml_args.queues_dir,
         )
 
+        jobs_processed = len(work_list) - waiting_jobs
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
             print("Checking for new work...")
             work_list = getArchiveList(cache_path)
-            print(f"Found {len(work_list)} archives in cache, {len(work_list) - waiting_jobs} processed with {waiting_jobs} waiting jobs")
+            message = f"Found {len(work_list)} archives in cache, {jobs_processed} processed with {waiting_jobs} waiting jobs."
             if cml_args.reverse:
                 work_list.reverse()
-
+            if first_iteration:
+                first_iteration = False
+                initial_jobs_processed = jobs_processed
+            else:
+                seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
+                message += f" Work rate is {seconds_per_job} seconds per job."
+        print(message)
         updateProcessedSessions(
             processed_sessions,
             queues_dir=cml_args.queues_dir,
