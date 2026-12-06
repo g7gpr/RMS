@@ -52,7 +52,7 @@ REMOTE_FILE_JSON_PATH = "/archive/cache/gmn/index/remote_files.json"
 MINIMAL_ARCHIVE_SUFFIX = "minimal.tar.bz2"
 
 # Extraction dir
-EXTRACTION_DIR = "/archive/extraction"
+EXTRACTION_DIR = os.path.expanduser("~/extraction")
 
 log = getLogger("rmslogger")
 
