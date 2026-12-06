@@ -928,18 +928,18 @@ def createMinimalArchive(file_name,
     cached_path = None
 
     download_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
-    with tempfile.TemporaryDirectory(EXTRACTION_DIR) as temp_download_directory:
+    with tempfile.TemporaryDirectory(dir=EXTRACTION_DIR) as temp_download_directory:
         temp_downloaded_path = downloadFilenameTo(file_name, temp_download_directory, remote_path_template=remote_path_template)
         download_size_mb = os.path.getsize(temp_downloaded_path) / (1024 * 1024) if temp_downloaded_path is not None else 0
         download_end_time = datetime.datetime.now(tz=datetime.timezone.utc)
         if temp_downloaded_path is None:
             return None, None, None, None
-        with tempfile.TemporaryDirectory(EXTRACTION_DIR) as temp_extract_directory:
+        with tempfile.TemporaryDirectory(dir=EXTRACTION_DIR) as temp_extract_directory:
             archive_preparation_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
             temp_extracted_path = extractTo(temp_downloaded_path, temp_extract_directory)
-            with tempfile.TemporaryDirectory(EXTRACTION_DIR) as minimal_archive_files_directory:
+            with tempfile.TemporaryDirectory(dir=EXTRACTION_DIR) as minimal_archive_files_directory:
                 minimal_archived_files_directory_path = copyToMinimalArchiveDirectory(file_name, temp_extracted_path, minimal_archive_files_directory)
-                with tempfile.TemporaryDirectory(EXTRACTION_DIR) as archive_preparation_directory:
+                with tempfile.TemporaryDirectory(dir=EXTRACTION_DIR) as archive_preparation_directory:
                     archive_path = makeMinimalArchive(file_name, archive_preparation_directory, minimal_archived_files_directory_path, minimal_archive_suffix)
                     cached_path = moveToCache(
                         file_name,
