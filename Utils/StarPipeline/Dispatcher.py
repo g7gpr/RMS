@@ -541,7 +541,7 @@ if __name__ == "__main__":
             print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()}")
             hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_filename_time).total_seconds() / 3600
             if not jobs_issued_so_far:
-                first_job_added_filename_time = arseFilename(jobs_added_list[0])
+                first_job_added_filename_time = parseFilename(jobs_added_list[0])
             else:
                 print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()}/{first_job_added_filename_time.isoformat()}")
             filename_time_elapsed = last_job_added_filename_time - first_job_added_filename_time
