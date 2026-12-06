@@ -301,7 +301,7 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
     if jobs_added > 0:
         waiting_jobs_count -= jobs_added
 
-    return waiting_jobs_count, jobs_added, sortFilesByTime(jobs_added_list), len(queued_jobs)
+    return waiting_jobs_count, jobs_added, sortFilesByTime(jobs_added_list), len(queued_jobs) + jobs_added
 
 
 
