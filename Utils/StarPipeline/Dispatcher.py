@@ -21,7 +21,7 @@ import shutil
 import datetime
 import time
 
-from Utils.StarPipeline.Cache import sortFilesByTime
+from Utils.StarPipeline.Cache import sortFilesByTime, parseFilename
 from Utils.StarPipeline.Cache import LOCAL_PATH_TEMPLATE
 from pathlib import Path
 
@@ -286,17 +286,19 @@ def populateJobQueues(work_list, processed_sessions, queue_depth=3, queues_dir=Q
         actual_queue_depth = len(list(queue_dir.iterdir()))
 
 
-
+        jobs_added_list = []
         while actual_queue_depth < queue_depth and job_idx < len(available_jobs_list):
-            (queue_dir / available_jobs_list[job_idx]).touch()
+            job_to_add = queue_dir / available_jobs_list[job_idx]
+            job_to_add.touch()
             actual_queue_depth += 1
             job_idx += 1
             jobs_added += 1
+            jobs_added_list.append(os.path.basename(job_to_add))
 
     if jobs_added > 0:
         waiting_jobs_count -= jobs_added
 
-    return waiting_jobs_count, jobs_added
+    return waiting_jobs_count, jobs_added, sortFilesByTime(jobs_added_list)
 
 
 
@@ -515,14 +517,19 @@ if __name__ == "__main__":
             queues_dir=cml_args.queues_dir,
             registrations_dir=cml_args.registrations_dir,
         )
-        waiting_jobs, issued_jobs = populateJobQueues(
+        waiting_jobs, issued_jobs, jobs_added_list = populateJobQueues(
             work_list,
             processed_sessions,
             queue_depth=5,
             queues_dir=cml_args.queues_dir,
         )
 
+
         jobs_processed = len(work_list) - waiting_jobs
+        if jobs_added_list:
+            _, date_field, time_field, _, _ = parseFilename(jobs_added_list[:-1])
+            last_job_added_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S")
+            hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_time).total_seconds() / 3600
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
             print("Checking for new work...")
@@ -536,7 +543,7 @@ if __name__ == "__main__":
             else:
                 seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
                 completion_date = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=seconds_per_job * waiting_jobs)
-                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}."
+                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}. Running {hours_behind:.0f} hours behind real time."
             print(message)
         updateProcessedSessions(
             processed_sessions,
