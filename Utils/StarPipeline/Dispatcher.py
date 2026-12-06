@@ -506,7 +506,10 @@ if __name__ == "__main__":
 
     print("Starting dispatcher loop...")
     hours_behind = 0
+    jobs_issued_so_far = False
+
     dispatcher_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+    first_job_added_filename_time = None
     first_iteration = True
     while True:
         createJobQueues(
@@ -529,8 +532,11 @@ if __name__ == "__main__":
         jobs_processed = len(work_list) - waiting_jobs
         if jobs_added_list:
             _, date_field, time_field, _, _ = parseFilename(jobs_added_list[:-1])
-            last_job_added_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S")
-            hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_time).total_seconds() / 3600
+            last_job_added_filename_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S")
+            hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_filename_time).total_seconds() / 3600
+            if not jobs_issued_so_far:
+                first_job_added_filename_time = last_job_added_filename_time
+            filename_time_elapsed = last_job_added_filename_time - first_job_added_filename_time
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
             print("Checking for new work...")
@@ -542,9 +548,12 @@ if __name__ == "__main__":
                 first_iteration = False
                 initial_jobs_processed = jobs_processed
             else:
-                seconds_per_job = (datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time).total_seconds() / max(1, jobs_processed - initial_jobs_processed)
+                clock_time_elapsed = datetime.datetime.now(tz=datetime.timezone.utc) - dispatcher_start_time
+                seconds_per_job = clock_time_elapsed.total_seconds() / max(1, jobs_processed - initial_jobs_processed)
                 completion_date = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=seconds_per_job * waiting_jobs)
-                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}. Running {hours_behind:.0f} hours behind real time."
+                relative_speed = filename_time_elapsed.total_seconds() / clock_time_elapsed.total_seconds() if clock_time_elapsed.total_seconds() > 0 else 0
+
+                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}. Running {hours_behind:.0f} hours behind real time. Relative speed {relative_speed:.2f}"
             print(message)
         updateProcessedSessions(
             processed_sessions,
