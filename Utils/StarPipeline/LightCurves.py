@@ -685,7 +685,7 @@ def process(sys_con, path_to_job, cat, cache_path):
             pp_path = os.path.join(working_dir, obs_con.platepar_name)
             pp.read(pp_path)
             calstars_filename = f"CALSTARS_{observation_dir}.txt"
-            if os.path.isfile(calstars_filename):
+            if os.path.isfile(os.path.join(working_dir, calstars_filename)):
                 calstar = readCALSTARS(working_dir, calstars_filename)
             else:
                 return

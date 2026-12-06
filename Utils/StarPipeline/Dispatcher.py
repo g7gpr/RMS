@@ -152,6 +152,7 @@ def waitForQueue(worker_id, queues_dir=QUEUES):
         print(f"Waiting for queue for {worker_id}")
         time.sleep(10)
 
+
     return queue_dir
 
 def getJob(worker_id, queues_dir=QUEUES):
