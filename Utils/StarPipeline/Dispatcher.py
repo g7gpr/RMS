@@ -538,10 +538,12 @@ if __name__ == "__main__":
         if jobs_added_list:
             _, _, date_field, time_field, _, _ = parseFilename(jobs_added_list[-1])
             last_job_added_filename_time = datetime.datetime.strptime(f"{date_field}_{time_field}", "%Y%m%d_%H%M%S").astimezone(tz=datetime.timezone.utc)
-            print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()} / {first_job_added_filename_time.isoformat()}")
+            print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()}")
             hours_behind = (datetime.datetime.now(tz=datetime.timezone.utc) - last_job_added_filename_time).total_seconds() / 3600
             if not jobs_issued_so_far:
                 first_job_added_filename_time = last_job_added_filename_time
+            else:
+                print(f"Last job added: {jobs_added_list[-1]} at {last_job_added_filename_time.isoformat()}/{first_job_added_filename_time.isoformat()}")
             filename_time_elapsed = last_job_added_filename_time - first_job_added_filename_time
         # If we have issued jobs to workers, or the work_list is empty, try and get more work
         if issued_jobs or waiting_jobs == 0:
