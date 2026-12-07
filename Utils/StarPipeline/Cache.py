@@ -1055,15 +1055,18 @@ if __name__ == "__main__":
     downloaded_count = 0
     total_files_to_download = len(files_to_download_set)
     sorted_files_to_download = sortFilesByTime(list(files_to_download_set))
-    download_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
-    _, _, date_field, time_field, _, _  = parseFilename(sorted_files_to_download[0])
-    first_archive_time = datetime.datetime.strptime(date_field + time_field, "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
-    print(f"First archive time is {first_archive_time}")
-    time_now = datetime.datetime.now(tz=datetime.timezone.utc)
-    hours_behind = round((time_now - first_archive_time).total_seconds() / 3600.0)
-    hours_behind_first = hours_behind
-    time_per_download = 30
-    forecast_completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + (datetime.timedelta(seconds=total_files_to_download * time_per_download))
+
+    if total_files_to_download > 0:
+
+        download_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+        _, _, date_field, time_field, _, _  = parseFilename(sorted_files_to_download[0])
+        first_archive_time = datetime.datetime.strptime(date_field + time_field, "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+        print(f"First archive time is {first_archive_time}")
+        time_now = datetime.datetime.now(tz=datetime.timezone.utc)
+        hours_behind = round((time_now - first_archive_time).total_seconds() / 3600.0)
+        hours_behind_first = hours_behind
+        time_per_download = 30
+        forecast_completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + (datetime.timedelta(seconds=total_files_to_download * time_per_download))
 
     for file_to_download in sorted_files_to_download:
 
