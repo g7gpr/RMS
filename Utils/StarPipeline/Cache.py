@@ -702,7 +702,7 @@ def downloadFilenameTo(file_name, target_directory,
 
     return downloaded_path
 
-def extractTo(file_path, target_directory):
+def extractTo(file_path, target_directory, extract_try_limit=3):
     """Extract a compressed archive.
 
     Arguments:
@@ -731,8 +731,9 @@ def extractTo(file_path, target_directory):
         time.sleep(20)
 
     extract_success = False
+    extract_tries = 0
 
-    while not extract_success:
+    while not extract_success and extract_tries < extract_try_limit:
         with tarfile.open(file_path, 'r:bz2') as tar:
             # Following try / except is to handle earlier library versions which do not have filter keyword
             try:
@@ -745,7 +746,8 @@ def extractTo(file_path, target_directory):
                 except:
                     extract_success = False
         if not extract_success:
-            log.info(f"Failed extract for {file_name}")
+            log.info(f"Failed extract for {file_name} for try {extract_tries+1}, waiting 10 seconds and retrying")
+            extract_tries += 1
         time.sleep(10)
 
     return target_directory
@@ -878,11 +880,18 @@ def moveToCache(file_name, archive_path,
     if local_path_template is None:
         local_path_template = LOCAL_PATH_TEMPLATE
 
+
     local_cache_path = filenameToLocalPath(
         file_name,
         local_path_template=local_path_template,
         minimal_archive_suffix=minimal_archive_suffix,
     )
+
+    if not os.path.isfile(archive_path):
+        print(f"Failed to create archive {os.path.basename(local_cache_path)}, skipping move to cache")
+        return local_cache_path
+
+
     #log.info(f"Moving archive from {archive_path} to {local_cache_path}")
     local_cache_path_dir = os.path.dirname(local_cache_path)
     os.makedirs(local_cache_path_dir, exist_ok=True)
