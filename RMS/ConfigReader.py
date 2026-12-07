@@ -947,12 +947,10 @@ def parseSystem(config, parser):
 
     if parser.has_option(section, "cams_code"):
         cams_code_str = parser.get(section, "cams_code")
-        if cams_code_str.isnumeric():
+        try:
             config.cams_code = int(cams_code_str)
-        else:
-            # cams_code is defined at the top of the module as 0, safe to ignore this case
+        except (TypeError, ValueError):
             print(f"cams_code is not numeric: {cams_code_str} using {config.cams_code}")
-            pass
 
     if parser.has_option(section, "weblog_enable"):
         config.weblog_enable = parser.getboolean(section, "weblog_enable")
