@@ -560,7 +560,7 @@ if __name__ == "__main__":
                 completion_date = datetime.datetime.now(tz=datetime.timezone.utc) + datetime.timedelta(seconds=seconds_per_job * waiting_jobs)
                 relative_speed = filename_time_elapsed.total_seconds() / clock_time_elapsed.total_seconds() if clock_time_elapsed.total_seconds() > 0 else 0
 
-                message += f" {seconds_per_job:.0f} seconds per job. Completion {completion_date.isoformat()}. Running {hours_behind:.0f} hours behind real time. Relative speed {relative_speed:.2f}"
+                message += f" {seconds_per_job:.2f} seconds per job. Completion {completion_date.isoformat()}. Running {hours_behind:.0f} hours behind real time. Relative speed {relative_speed:.2f}"
             print(message)
         updateProcessedSessions(
             processed_sessions,
