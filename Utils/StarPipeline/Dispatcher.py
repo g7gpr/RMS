@@ -184,7 +184,7 @@ def getJob(worker_id, queues_dir=QUEUES):
                 or (queue_dir / f"{job.name}.completed").exists()
             ):
                 continue
-            jobs.append((job.stat().st_mtime, job.name))
+            jobs.append(job.name)
         except FileNotFoundError:
             # The dispatcher may remove a completed marker during this scan.
             continue
@@ -192,7 +192,7 @@ def getJob(worker_id, queues_dir=QUEUES):
     if not jobs:
         return None
 
-    return min(jobs)[1]
+    return sortFilesByTime(jobs)[0]
 
 def createJobQueues(queues_dir=QUEUES, registrations_dir=REGISTRATIONS):
     """Create queues for all registered workers.
