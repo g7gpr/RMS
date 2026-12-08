@@ -814,7 +814,8 @@ def copyToMinimalArchiveDirectory(file_name,
         if os.path.exists(path_to_copy):
             shutil.copy2(path_to_copy, destination_path)
         else:
-            log.info(f"{path_to_copy} does not exist")
+            pass
+            # log.info(f"{path_to_copy} does not exist")
 
     return destination_path
 
