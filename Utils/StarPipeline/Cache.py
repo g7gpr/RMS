@@ -776,7 +776,12 @@ def copyToMinimalArchiveDirectory(file_name,
             Directory containing the minimal archive contents.
     """
 
+
     config_file_path = os.path.join(source_path, ".config")
+    if not os.path.isfile(config_file_path):
+        print("No config file round, skipping minimal archive creation")
+        return destination_path
+
     archive_config = parse(config_file_path)
     start, station_id, date_field, time_field, sub_time_field, end = parseFilename(file_name)
 

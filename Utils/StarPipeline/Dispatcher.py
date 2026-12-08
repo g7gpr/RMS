@@ -192,6 +192,7 @@ def getJob(worker_id, queues_dir=QUEUES):
     if not jobs:
         return None
 
+    # Get the first job in the queue sorted by observation time (oldest first)
     return sortFilesByTime(jobs)[0]
 
 def createJobQueues(queues_dir=QUEUES, registrations_dir=REGISTRATIONS):
