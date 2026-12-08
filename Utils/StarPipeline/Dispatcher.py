@@ -384,7 +384,7 @@ def updateProcessedSessions(
     return
 
 def cleanupQueues(last_queue_cleanup,
-                  hours=12,
+                  hours=2,
                   force=False,
                   queues_dir=QUEUES,
                   registrations_dir=REGISTRATIONS):
