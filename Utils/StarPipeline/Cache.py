@@ -949,7 +949,7 @@ def createMinimalArchive(file_name,
         download_size_mb = os.path.getsize(temp_downloaded_path) / (1024 * 1024) if temp_downloaded_path is not None else 0
         download_end_time = datetime.datetime.now(tz=datetime.timezone.utc)
         if temp_downloaded_path is None:
-            return None, None, None, None
+            return None, 0, 0, 0
         with tempfile.TemporaryDirectory(dir=EXTRACTION_DIR) as temp_extract_directory:
             archive_preparation_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
             temp_extracted_path = extractTo(temp_downloaded_path, temp_extract_directory)
