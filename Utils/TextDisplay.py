@@ -446,18 +446,23 @@ def utcNow():
 
 def printPasses(passes, now, header=True):
     """ Print the passes as a table, with the countdown to AOS from now (naive UTC). Passes which have ended are
-        left out. """
+        left out. Use colours for terminal output and leave redirected output plain. """
 
     passes = [p for p in passes if p["los"] >= now]
+    colour = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    yellow = "\033[33m" if colour else ""
+    green = "\033[32m" if colour else ""
+    reset = "\033[0m" if colour else ""
 
     fmt = "{:<10} {:<22} {:<20} {:<20} {:<20} {:>10} {:>10}"
     if header:
-        print(fmt.format("StationID", "Object", "AOS", "LOS", "Closest Approach", "Range (km)", "AOS in"))
+        print(yellow + fmt.format("StationID", "Object", "AOS", "LOS", "Closest Approach", "Range (km)",
+            "AOS in") + reset)
 
     for p in passes:
-        print(fmt.format(p["station"], p["object"][:22], *[p[k].strftime("%Y-%m-%d %H:%M:%S")
+        print(green + fmt.format(p["station"], p["object"][:22], *[p[k].strftime("%Y-%m-%d %H:%M:%S")
             for k in ("aos", "los", "closest")], "{:.0f}".format(p["range_km"]),
-            formatCountdown(p["aos"] - now)))
+            formatCountdown(p["aos"] - now)) + reset)
 
 
 def drawDisplay(passes, computed_to, end, cycle_min, next_cycle_in):
