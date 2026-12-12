@@ -2045,6 +2045,12 @@ def plotGCVSStarsFromArchive(
 
                 query = None
                 figure = None
+                print(
+                    "Starting {} (GCVS {})".format(
+                        target_name,
+                        gcvs_star.name,
+                    )
+                )
                 try:
                     query = Query(
                         float(candidate[1]),
