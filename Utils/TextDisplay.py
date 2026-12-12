@@ -15,19 +15,23 @@ import urllib.request
 
 import numpy as np
 from skyfield.api import EarthSatellite, Loader, load, wgs84
+from skyfield.searchlib import find_maxima, find_minima
 
 import RMS.ConfigReader as cr
 from RMS.Misc import getRmsRootDir
 
 # Default length of the prediction window (h) and its time step (s)
 DEFAULT_HOURS = 36.0
-TIME_STEP_S = 1.0
+TIME_STEP_S = 5.0
 
 # The Sun must be at least this far below the horizon at the station (deg), as when RMS starts the capture
 MAX_SUN_ALT = -5.5
 
 # The object must be at least this high above the horizon (deg)
 MIN_ALT = 10.0
+
+# Compute and display predictions one hour at a time.
+CHUNK_HOURS = 1.0
 
 HTTP_TIMEOUT_S = 60
 
@@ -45,8 +49,11 @@ def readURLFile(data_dir, file_name):
 
     path = os.path.join(os.path.expanduser(data_dir), file_name)
 
-    with open(path, "r", encoding="utf-8") as url_file:
-        url = url_file.read().strip()
+    try:
+        with open(path, "r", encoding="utf-8") as url_file:
+            url = url_file.read().strip()
+    except FileNotFoundError:
+        sys.exit("Required URL file is missing: {:s}".format(path))
 
     if not url:
         raise ValueError("URL file is empty: {:s}".format(path))
@@ -201,7 +208,58 @@ def buildStationDict(station_coordinates, stations):
     return station_dict
 
 
-def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME_STEP_S):
+def darkSampleIndices(times, sun_altitude):
+    """ Find sample indices where the Sun is below the station's darkness threshold.
+
+    Arguments:
+        times: [Time] Ordered, equally spaced Skyfield times.
+        sun_altitude: [callable] Solar altitude in degrees for Skyfield times.
+
+    Return:
+        [ndarray] Indices of dark samples.
+    """
+
+    count = len(times)
+    if not count:
+        return np.array([], dtype=int)
+
+    if count == 1:
+        return np.flatnonzero(np.asarray(sun_altitude(times)) < MAX_SUN_ALT)
+
+    # Split the sampled altitude curve at its extrema so even short polar twilight intervals are retained.
+    sun_altitude.step_days = 0.2
+    minima, _ = find_minima(times[0], times[-1], sun_altitude, epsilon=0.1/86400)
+    maxima, _ = find_maxima(times[0], times[-1], sun_altitude, epsilon=0.1/86400)
+    extrema = np.concatenate((minima.tt, maxima.tt))
+    indices = np.searchsorted(times.tt, extrema)
+    knots = np.unique(np.clip(np.concatenate(([0, count - 1], indices - 1, indices)), 0, count - 1))
+    states = np.asarray(sun_altitude(times[knots])) < MAX_SUN_ALT
+    dark = np.zeros(count, dtype=bool)
+
+    for i in range(len(knots) - 1):
+        first, last = int(knots[i]), int(knots[i + 1])
+        first_dark, last_dark = states[i], states[i + 1]
+
+        if first_dark == last_dark:
+            dark[first:last + 1] = first_dark
+            continue
+
+        left, right = first, last
+        while right - left > 1:
+            mid = (left + right)//2
+            if (sun_altitude(times[mid]) < MAX_SUN_ALT) == first_dark:
+                left = mid
+            else:
+                right = mid
+
+        dark[first:right] = first_dark
+        dark[right:last + 1] = last_dark
+
+    return np.flatnonzero(dark)
+
+
+def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME_STEP_S, skip=None,
+        include_incomplete=False, timescale=None, ephemeris=None, sample_count=None):
     """ Find the next pass of every object through the field of view of every camera.
 
     Only the parts of a pass are used where the Sun is below MAX_SUN_ALT at the station, the object is sunlit and
@@ -217,50 +275,81 @@ def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME
     Keyword arguments:
         hours: [float] Length of the window (h).
         step_s: [float] Time step (s).
+        skip: [set] Station and object pairs already found.
+        include_incomplete: [bool] Mark passes reaching the final sample as potentially incomplete.
+        timescale: [Timescale] Optional Skyfield timescale to reuse.
+        ephemeris: Optional Skyfield ephemeris to reuse.
+        sample_count: [int] Exact number of samples, overriding hours when provided.
 
     Return:
         [list] Dictionaries with station, object, aos, los (naive UTC datetimes) and closest (time of the smallest
             range to the station within the pass), range_km, sorted by AOS.
     """
 
-    ts = load.timescale()
+    ts = timescale if timescale is not None else load.timescale()
 
     # The ephemeris is needed for the Sun and the Earth's shadow
-    eph = Loader(os.path.join(getRmsRootDir(), ".skyfield_cache"))("de421.bsp")
+    eph = ephemeris if ephemeris is not None else Loader(os.path.join(getRmsRootDir(), ".skyfield_cache"))(
+        "de421.bsp")
 
-    n_steps = int(hours*3600/step_s) + 1
+    n_steps = sample_count if sample_count is not None else int(hours*3600/step_s) + 1
     datetimes = [start + datetime.timedelta(seconds=i*step_s) for i in range(n_steps)]
     times = ts.from_datetimes([d.replace(tzinfo=datetime.timezone.utc) for d in datetimes])
 
-    passes = []
-
+    dark_stations = []
     for station, info in station_dict.items():
 
         observer = wgs84.latlon(info["lat"], info["lon"])
 
-        sun_alt = (eph["earth"] + observer).at(times).observe(eph["sun"]).apparent().altaz()[0].degrees
-        dark = sun_alt < MAX_SUN_ALT
+        def sunAltitude(t):
+            """ Return the apparent solar altitude at this station. """
+
+            return (eph["earth"] + observer).at(t).observe(eph["sun"]).apparent().altaz()[0].degrees
+
+        dark_indices = darkSampleIndices(times, sunAltitude)
 
         # No night at the station in the window
-        if not np.any(dark):
+        if not len(dark_indices):
             continue
+
+        dark_stations.append((station, info, observer, dark_indices))
+
+    if not dark_stations:
+        return []
+
+    # Skyfield does not preserve its rotation caches when slicing a Time array. Compute them once for the
+    #   union of dark samples, then reuse them for each station instead of recomputing them for overlapping nights.
+    all_dark_indices = np.unique(np.concatenate([entry[3] for entry in dark_stations]))
+    all_dark_times = times[all_dark_indices]
+    all_dark_gast = all_dark_times.gast
+    all_dark_matrix = all_dark_times.M
+    passes = []
+
+    for station, info, observer, dark_indices in dark_stations:
+
+        positions = np.searchsorted(all_dark_indices, dark_indices)
+        dark_times = all_dark_times[positions]
+        dark_times.gast = all_dark_gast[positions]
+        dark_times.M = all_dark_matrix[:, :, positions]
 
         for name, sat in objects:
 
-            alt, az, dist = (sat - observer).at(times).altaz()
+            if skip and (station, name) in skip:
+                continue
+
+            alt, az, dist = (sat - observer).at(dark_times).altaz()
             alt_deg, az_deg = alt.degrees, az.degrees
 
             d_az = (az_deg - info["az"] + 180)%360 - 180
             inside = (alt_deg >= MIN_ALT) & (np.abs(d_az)*np.cos(np.radians(alt_deg)) <= info["fov_h"]/2) \
                 & (np.abs(alt_deg - info["alt"]) <= info["fov_v"]/2)
 
-            inside &= dark
-
             if not np.any(inside):
                 continue
 
-            # The Earth's shadow is only worth computing for objects which pass the field of view in the dark
-            inside &= sat.at(times).is_sunlit(eph)
+            # Only compute the Earth's shadow for samples inside the field of view.
+            candidates = np.flatnonzero(inside)
+            inside[candidates] = sat.at(dark_times[candidates]).is_sunlit(eph)
 
             if not np.any(inside):
                 continue
@@ -268,15 +357,77 @@ def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME
             # The first contiguous run of samples inside the field of view
             first = int(np.argmax(inside))
             last = first
-            while (last + 1 < n_steps) and inside[last + 1]:
+            while (last + 1 < len(dark_indices)) and inside[last + 1] \
+                    and (dark_indices[last + 1] == dark_indices[last] + 1):
                 last += 1
 
             closest = first + int(np.argmin(dist.km[first:last + 1]))
 
-            passes.append({"station": station, "object": name, "aos": datetimes[first], "los": datetimes[last],
-                "closest": datetimes[closest], "range_km": float(dist.km[closest])})
+            result = {"station": station, "object": name, "aos": datetimes[dark_indices[first]],
+                "los": datetimes[dark_indices[last]], "closest": datetimes[dark_indices[closest]],
+                "range_km": float(dist.km[closest])}
+            if include_incomplete:
+                result["_incomplete"] = dark_indices[last] == n_steps - 1
+            passes.append(result)
 
     return sorted(passes, key=lambda p: p["aos"])
+
+
+def predictIncrementally(station_dict, objects, start, hours, step_s=TIME_STEP_S):
+    """ Yield the progressively computed first passes and prediction horizon.
+
+    Passes that reach a chunk boundary remain incomplete until the next chunk confirms their end.
+
+    Arguments:
+        station_dict: [dict] Station locations and fields of view.
+        objects: [list] Object names and satellites.
+        start: [datetime] Naive UTC prediction start.
+        hours: [float] Prediction window length.
+
+    Keyword arguments:
+        step_s: [float] Time step in seconds.
+
+    Return:
+        Generator of (passes, computed_to), with an _incomplete flag on each pass.
+    """
+
+    ts = load.timescale()
+    eph = Loader(os.path.join(getRmsRootDir(), ".skyfield_cache"))("de421.bsp")
+    final_index = int(hours*3600/step_s)
+    chunk_steps = max(1, int(CHUNK_HOURS*3600/step_s))
+    cache = {}
+    first_index = 0
+
+    while first_index <= final_index:
+        last_index = min(first_index + chunk_steps - 1, final_index)
+        chunk_start = start + datetime.timedelta(seconds=first_index*step_s)
+        chunk_end = start + datetime.timedelta(seconds=last_index*step_s)
+        completed = {key for key, value in cache.items() if not value["_incomplete"]}
+        new_passes = predictPasses(station_dict, objects, chunk_start,
+            hours=(last_index - first_index)*step_s/3600, step_s=step_s, skip=completed,
+            include_incomplete=True, timescale=ts, ephemeris=eph, sample_count=last_index - first_index + 1)
+        found = {(p["station"], p["object"]): p for p in new_passes}
+
+        for key, previous in cache.items():
+            if not previous["_incomplete"]:
+                continue
+            current = found.pop(key, None)
+            if current is None or current["aos"] != chunk_start:
+                previous["_incomplete"] = False
+                continue
+            previous["los"] = current["los"]
+            if current["range_km"] < previous["range_km"]:
+                previous["range_km"] = current["range_km"]
+                previous["closest"] = current["closest"]
+            previous["_incomplete"] = current["_incomplete"]
+
+        cache.update(found)
+        if last_index == final_index:
+            for value in cache.values():
+                value["_incomplete"] = False
+
+        yield sorted((value.copy() for value in cache.values()), key=lambda p: p["aos"]), chunk_end
+        first_index = last_index + 1
 
 
 def formatCountdown(delta):
@@ -293,19 +444,37 @@ def utcNow():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
-def printPasses(passes, now):
+def printPasses(passes, now, header=True):
     """ Print the passes as a table, with the countdown to AOS from now (naive UTC). Passes which have ended are
         left out. """
 
     passes = [p for p in passes if p["los"] >= now]
 
     fmt = "{:<10} {:<22} {:<20} {:<20} {:<20} {:>10} {:>10}"
-    print(fmt.format("StationID", "Object", "AOS", "LOS", "Closest Approach", "Range (km)", "AOS in"))
+    if header:
+        print(fmt.format("StationID", "Object", "AOS", "LOS", "Closest Approach", "Range (km)", "AOS in"))
 
     for p in passes:
         print(fmt.format(p["station"], p["object"][:22], *[p[k].strftime("%Y-%m-%d %H:%M:%S")
             for k in ("aos", "los", "closest")], "{:.0f}".format(p["range_km"]),
             formatCountdown(p["aos"] - now)))
+
+
+def drawDisplay(passes, computed_to, end, cycle_min, next_cycle_in):
+    """ Draw the current prediction cache and its progress. """
+
+    os.system("cls" if os.name == "nt" else "clear")
+    if computed_to < end:
+        status = "computing, passes known to {:s} UTC".format(computed_to.strftime("%Y-%m-%d %H:%M:%S"))
+        if any(p.get("_incomplete", False) for p in passes):
+            status += " (passes at the horizon may extend)"
+    else:
+        status = "passes known to {:s} UTC, next update in {:s}".format(
+            computed_to.strftime("%Y-%m-%d %H:%M:%S"),
+            formatCountdown(datetime.timedelta(seconds=next_cycle_in)))
+    print("{:s}, cycle {:g} min (Ctrl+C to quit)\n".format(status, cycle_min))
+    printPasses(passes, utcNow())
+    sys.stdout.flush()
 
 
 if __name__ == "__main__":
@@ -332,6 +501,9 @@ if __name__ == "__main__":
 
     if (cml_args.refresh is not None) and (cml_args.refresh <= 0):
         arg_parser.error("--refresh must be greater than 0")
+
+    if cml_args.hours < 0:
+        arg_parser.error("--hours must not be negative")
 
     config = cr.loadConfigFromDirectory(cml_args.config, "notused")
     coordinates_url = readURLFile(config.data_dir, "coordinates_url.txt")
@@ -365,15 +537,36 @@ if __name__ == "__main__":
                 print("Could not download the objects, using the previous ones: {:s}".format(repr(e)),
                     file=sys.stderr)
 
-            passes = predictPasses(stations, objects, start, hours=cml_args.hours)
-            computed = utcNow()
+            # Cycles start at fixed intervals; after an overrun the next one starts at once, without catching up
+            if cml_args.refresh is not None:
+                next_cycle += cml_args.refresh*60
+
+            end = start + datetime.timedelta(seconds=int(cml_args.hours*3600/TIME_STEP_S)*TIME_STEP_S)
+            passes = []
+            emitted = set()
+            if cml_args.refresh is None:
+                printPasses([], utcNow())
+                sys.stdout.flush()
+            else:
+                drawDisplay([], start, end, cml_args.refresh, next_cycle - time.monotonic())
+
+            for passes, computed_to in predictIncrementally(stations, objects, start, cml_args.hours):
+                if cml_args.refresh is not None:
+                    drawDisplay(passes, computed_to, end, cml_args.refresh, next_cycle - time.monotonic())
+                else:
+                    # Preserve AOS order if an earlier pass still crosses the chunk boundary.
+                    pending = [p["aos"] for p in passes if p["_incomplete"]]
+                    earliest_pending = min(pending) if pending else None
+                    ready = [p for p in passes if not p["_incomplete"]
+                        and (p["station"], p["object"]) not in emitted
+                        and (earliest_pending is None or p["aos"] < earliest_pending)]
+                    printPasses(ready, utcNow(), header=False)
+                    emitted.update((p["station"], p["object"]) for p in ready)
+                    sys.stdout.flush()
 
             if cml_args.refresh is None:
-                printPasses(passes, computed)
                 break
 
-            # Cycles start at fixed intervals; after an overrun the next one starts at once, without catching up
-            next_cycle += cml_args.refresh*60
             if next_cycle < time.monotonic():
                 next_cycle = time.monotonic()
 
@@ -381,11 +574,7 @@ if __name__ == "__main__":
             tick = time.monotonic()
             while True:
 
-                os.system("cls" if os.name == "nt" else "clear")
-                print("Passes computed {:s} UTC, cycle {:g} min, next in {:s} (Ctrl+C to quit)\n".format(
-                    computed.strftime("%Y-%m-%d %H:%M:%S"), cml_args.refresh,
-                    formatCountdown(datetime.timedelta(seconds=next_cycle - time.monotonic()))))
-                printPasses(passes, utcNow())
+                drawDisplay(passes, computed_to, end, cml_args.refresh, next_cycle - time.monotonic())
 
                 tick += 1.0
                 if tick >= next_cycle:
