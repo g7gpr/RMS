@@ -243,18 +243,19 @@ def _require_observations(query):
     return observations
 
 
-def _bin_curve(x, y, n_bins):
-    """Calculate means and counts for equally spaced bins over one phase cycle.
+def _bin_curve(x, y, n_bins, n_periods=1):
+    """Calculate means and counts for equally spaced bins over the phase range.
 
     Arguments:
         x: [array-like] Phase or other values to use for bin assignment.
         y: [array-like] Values whose mean is calculated in each populated bin.
-        n_bins: [int] Number of equal-width bins spanning -0.5 to 0.5.
+        n_bins: [int] Number of equal-width bins per period.
+        n_periods: [int] Number of periods in the phase range.
 
     Return:
         [tuple] Arrays of populated-bin centres, mean values, and sample counts.
     """
-    edges = np.linspace(-0.5, 0.5, n_bins + 1)
+    edges = np.linspace(-n_periods / 2.0, n_periods / 2.0, n_bins * n_periods + 1)
     centres = []
     means = []
     counts = []
@@ -325,6 +326,24 @@ def _duplicate_cycles(phase, values):
         np.concatenate((phase - 1.0, phase, phase + 1.0)),
         np.tile(values, 3),
     )
+
+
+def _binned_phase_display(phase, magnitude, phase_bins, n_periods):
+    half_range = n_periods / 2.0
+    in_range = (phase >= -half_range) & (phase <= half_range)
+    centres, means, counts = _bin_curve(
+        phase[in_range], magnitude[in_range], phase_bins, n_periods
+    )
+    if n_periods == 1:
+        display_phase, display_magnitude = _duplicate_cycles(centres, means)
+    else:
+        display_phase, display_magnitude = centres, means
+    return display_phase, display_magnitude, counts
+
+
+def _phase_limits(n_periods):
+    half_range = 1.0 if n_periods == 1 else n_periods / 2.0
+    return -half_range, half_range
 
 
 def _set_differential_magnitude_axis(
@@ -802,6 +821,7 @@ def plotPhaseFoldedStar(
     phase_bins=100,
     output_dir=".",
     method=None,
+    n_periods=1,
 ):
     """Plot the target raw or differential light curve folded by period.
 
@@ -816,6 +836,7 @@ def plotPhaseFoldedStar(
         output_dir: [str or Path] Directory for the generated PNG file.
         method: [str or None] Differential method to plot. ``None`` plots the
             raw target magnitudes.
+        n_periods: [int] Distinct periods to display; one repeats the cycle.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -826,25 +847,19 @@ def plotPhaseFoldedStar(
         OSError: If the figure cannot be saved.
     """
     if method is None:
-        phase, magnitude, epoch = query.phaseFold(period_days, epoch)
+        phase, magnitude, epoch = query.phaseFold(period_days, epoch, n_periods=n_periods)
         label = "Magnitude"
     else:
         phase, magnitude, epoch = query.phaseFoldDifferential(
             period_days,
             method=method,
             epoch=epoch,
+            n_periods=n_periods,
         )
         label = "{} differential magnitude".format(method)
 
-    central = (phase >= -0.5) & (phase <= 0.5)
-    phase_centres, binned_magnitude, _ = _bin_curve(
-        phase[central],
-        magnitude[central],
-        phase_bins,
-    )
-    phase_plot, magnitude_plot = _duplicate_cycles(
-        phase_centres,
-        binned_magnitude,
+    phase_plot, magnitude_plot, _ = _binned_phase_display(
+        phase, magnitude, phase_bins, n_periods
     )
 
     figure, axis = plt.subplots(figsize=(12, 6))
@@ -867,7 +882,7 @@ def plotPhaseFoldedStar(
             phase_bins,
         )
     )
-    axis.set_xlim(-1, 1)
+    axis.set_xlim(*_phase_limits(n_periods))
     axis.grid(True, alpha=0.3)
     figure.tight_layout()
     _save_figure(
@@ -885,6 +900,7 @@ def plotDifferentialEnsemble(
     phase_bins=100,
     output_dir=".",
     method="ensemble_mean",
+    n_periods=1,
 ):
     """Plot the selected differential light curve folded on a period.
 
@@ -897,6 +913,7 @@ def plotDifferentialEnsemble(
         phase_bins: [int] Number of bins over the central phase cycle.
         output_dir: [str or Path] Directory for the generated PNG file.
         method: [str] Differential strategy used to combine the references.
+        n_periods: [int] Distinct periods to display; one repeats the cycle.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -917,16 +934,10 @@ def plotDifferentialEnsemble(
         period_days,
         method=method,
         epoch=epoch,
+        n_periods=n_periods,
     )
-    central = (phase >= -0.5) & (phase <= 0.5)
-    phase_centres, binned_magnitude, _ = _bin_curve(
-        phase[central],
-        differential[central],
-        phase_bins,
-    )
-    phase_plot, magnitude_plot = _duplicate_cycles(
-        phase_centres,
-        binned_magnitude,
+    phase_plot, magnitude_plot, _ = _binned_phase_display(
+        phase, differential, phase_bins, n_periods
     )
 
     figure, axis = plt.subplots(figsize=(12, 6))
@@ -954,7 +965,7 @@ def plotDifferentialEnsemble(
             metadata["observation_count"],
         )
     )
-    axis.set_xlim(-1.0, 1.0)
+    axis.set_xlim(*_phase_limits(n_periods))
     axis.grid(True, alpha=0.3)
     figure.tight_layout()
     _save_figure(
@@ -1035,6 +1046,7 @@ def plotQueryLayout(
     plot_all_raw_data=False,
     gcvs_catalog=None,
     plot_predicted_light_curve=True,
+    n_periods=1,
 ):
     """Create and save a raw, differential, magnitude, and astrometry plot.
 
@@ -1065,6 +1077,7 @@ def plotQueryLayout(
             expected-magnitude overlay. The default loads ``share/gcvs5.txt``.
         plot_predicted_light_curve: [bool] Whether to overlay the GCVS
             estimated light curve.
+        n_periods: [int] Distinct periods to display; one repeats the cycle.
 
     Return:
         [matplotlib.figure.Figure] The created figure, left open for the caller.
@@ -1081,13 +1094,16 @@ def plotQueryLayout(
         raise ValueError("period_days must be greater than zero")
     if phase_bins <= 0:
         raise ValueError("phase_bins must be greater than zero")
+    Query._validate_n_periods(n_periods)
 
     target_observations = _require_observations(query)
     reference_observations = query.usedReferenceLightCurves()
     stars = {query.target_name: target_observations}
     stars.update(reference_observations)
 
-    raw_phase, raw_magnitude, fold_epoch = query.phaseFold(period_days, epoch)
+    raw_phase, raw_magnitude, fold_epoch = query.phaseFold(
+        period_days, epoch, n_periods=n_periods
+    )
     differential_jd, differential_magnitude = query.differentialLightCurve(
         method=method
     )[:2]
@@ -1103,6 +1119,7 @@ def plotQueryLayout(
         differential_magnitude,
         period_days,
         epoch=fold_epoch,
+        n_periods=n_periods,
     )
 
     figure_height = 21 if include_station_map else 18
@@ -1129,15 +1146,8 @@ def plotQueryLayout(
     if include_station_map:
         station_axis = figure.add_subplot(grid[4, :])
 
-    raw_central = (raw_phase >= -0.5) & (raw_phase <= 0.5)
-    raw_bin_phase, raw_bin_magnitude, raw_bin_count = _bin_curve(
-        raw_phase[raw_central],
-        raw_magnitude[raw_central],
-        phase_bins,
-    )
-    raw_display_phase, raw_display_magnitude = _duplicate_cycles(
-        raw_bin_phase,
-        raw_bin_magnitude,
+    raw_display_phase, raw_display_magnitude, raw_bin_count = _binned_phase_display(
+        raw_phase, raw_magnitude, phase_bins, n_periods
     )
     raw_point_count = len(raw_phase) if plot_all_raw_data else min(1000, len(raw_phase))
     if raw_point_count < len(raw_phase):
@@ -1172,7 +1182,7 @@ def plotQueryLayout(
         linewidth=0,
         label="Binned GMN Data",
     )
-    raw_axis.set_xlim(-1, 1)
+    raw_axis.set_xlim(*_phase_limits(n_periods))
     raw_axis.set_xlabel("Phase")
     raw_axis.set_ylabel("Magnitude")
     station_count = len(set(str(station) for station in target_observations["station"]))
@@ -1190,10 +1200,11 @@ def plotQueryLayout(
             gcvs_catalog = (
                 gcvs_catalog if gcvs_catalog is not None else _default_gcvs_catalog()
             )
+            model_phase = np.linspace(*_phase_limits(n_periods), 1001)
             expected_magnitudes = gcvs_catalog.expectedMagnitude(
                 query.target_ra,
                 query.target_dec,
-                fold_epoch + np.linspace(-1.0, 1.0, 1001) * period_days,
+                fold_epoch + model_phase * period_days,
             )
         except FileNotFoundError:
             raw_axis.text(
@@ -1221,7 +1232,7 @@ def plotQueryLayout(
                 query.target_dec,
             )
             raw_axis.plot(
-                np.linspace(-1.0, 1.0, len(expected_magnitudes)),
+                model_phase,
                 expected_magnitudes,
                 color="tab:purple",
                 linewidth=1.2,
@@ -1229,17 +1240,8 @@ def plotQueryLayout(
             )
     raw_axis.legend(fontsize="small")
 
-    differential_central = (
-        (differential_phase >= -0.5) & (differential_phase <= 0.5)
-    )
-    diff_bin_phase, diff_bin_magnitude, diff_bin_count = _bin_curve(
-        differential_phase[differential_central],
-        differential_magnitude[differential_central],
-        phase_bins,
-    )
-    diff_display_phase, diff_display_magnitude = _duplicate_cycles(
-        diff_bin_phase,
-        diff_bin_magnitude,
+    diff_display_phase, diff_display_magnitude, diff_bin_count = _binned_phase_display(
+        differential_phase, differential_magnitude, phase_bins, n_periods
     )
     #differential_axis.scatter(
     #    differential_phase,
@@ -1260,7 +1262,7 @@ def plotQueryLayout(
         markersize=3,
         linewidth=0.8,
     )
-    differential_axis.set_xlim(-1, 1)
+    differential_axis.set_xlim(*_phase_limits(n_periods))
     differential_axis.set_xlabel(
         "Phase (given period of {} days)".format(period_days)
     )
@@ -1522,6 +1524,7 @@ def plotQueriesFromCsv(
     key_filename=None,
     known_hosts=None,
     passphrase=None,
+    n_periods=1,
 ):
     """Create a multipage PDF from plots generated for CSV records.
 
@@ -1550,11 +1553,13 @@ def plotQueriesFromCsv(
         known_hosts: [str or Path or None] Optional known-hosts file; system
             host keys are also checked.
         passphrase: [str or None] Passphrase for an encrypted private key.
+        n_periods: [int] Distinct periods to display; one repeats the cycle.
 
     Return:
         [list] Path to the generated PDF, or an empty list if no PDF page was
             generated.
     """
+    Query._validate_n_periods(n_periods)
     with tempfile.TemporaryDirectory(
         prefix="rms-starpipeline-csv-"
     ) as temporary_dir:
@@ -1571,6 +1576,7 @@ def plotQueriesFromCsv(
             key_filename=key_filename,
             known_hosts=known_hosts,
             passphrase=passphrase,
+            n_periods=n_periods,
             temporary_dir=temporary_dir,
         )
 
@@ -1589,6 +1595,7 @@ def _plotQueriesFromCsv(
     key_filename=None,
     known_hosts=None,
     passphrase=None,
+    n_periods=1,
 ):
     """Create one Query layout plot for each coordinate-based CSV record.
 
@@ -1759,6 +1766,7 @@ def _plotQueriesFromCsv(
                         output_filename=filename,
                         target_title=target_title,
                         include_station_map=include_station_map,
+                        n_periods=n_periods,
                     )
                     image_paths.append(Path(temporary_dir) / filename)
                     if show:
@@ -1809,8 +1817,10 @@ def _plotGcvsRawLightCurve(
     output_dir,
     output_filename,
     gcvs_catalog,
+    n_periods=1,
 ):
     """Plot raw observations when differential plotting is unavailable."""
+    Query._validate_n_periods(n_periods)
     observations = query.rawLightCurve()
     if not len(observations):
         raise RuntimeError(
@@ -1826,15 +1836,20 @@ def _plotGcvsRawLightCurve(
             if epoch is not None
             else float(np.min(observations["jd"]))
         )
-        phase = np.mod(
-            (observations["jd"] - fold_epoch) / period,
-            1.0,
-        )
-        phase[phase > 0.5] -= 1.0
+        if n_periods == 1:
+            phase = np.mod((observations["jd"] - fold_epoch) / period, 1.0)
+            phase[phase > 0.5] -= 1.0
+        else:
+            phase, _, _ = Query._phase_fold_data(
+                observations["jd"], observations["obs_mag"], period,
+                epoch=fold_epoch, n_periods=n_periods,
+            )
+            axis.set_xlim(*_phase_limits(n_periods))
         x_values = phase
         axis.set_xlabel("Phase (GCVS period {:.8g} days)".format(period))
         if epoch is not None:
-            model_phase = np.linspace(-0.5, 0.5, 1001)
+            model_limits = (-0.5, 0.5) if n_periods == 1 else _phase_limits(n_periods)
+            model_phase = np.linspace(*model_limits, 1001)
             model_jd = fold_epoch + model_phase * period
             try:
                 predicted_magnitude = gcvs_catalog.expectedMagnitude(
@@ -1909,6 +1924,7 @@ def plotGCVSStarsFromArchive(
     method=None,
     include_station_map=False,
     gcvs_catalog=None,
+    n_periods=1,
 ):
     """Create a flattened PDF of GCVS stars with sufficient archived data.
 
@@ -1934,6 +1950,7 @@ def plotGCVSStarsFromArchive(
             folded plots.
         gcvs_catalog: [GCVS or None] GCVS entries to process. Defaults to the
             repository's ``share/gcvs5.txt`` catalog.
+        n_periods: [int] Distinct periods to display; one retains the usual plot.
 
     Return:
         [list] The generated PDF path, or an empty list if no star meets the
@@ -1943,6 +1960,7 @@ def plotGCVSStarsFromArchive(
         ValueError: If options are invalid.
         OSError: If the catalog, archive, or output PDF cannot be read/written.
     """
+    Query._validate_n_periods(n_periods)
     if (
         isinstance(min_observations, bool)
         or not isinstance(min_observations, (int, np.integer))
@@ -2069,6 +2087,7 @@ def plotGCVSStarsFromArchive(
                             temp_dir,
                             filename,
                             gcvs_catalog,
+                            n_periods=n_periods,
                         )
                     else:
                         try:
@@ -2084,6 +2103,7 @@ def plotGCVSStarsFromArchive(
                                 ),
                                 include_station_map=include_station_map,
                                 gcvs_catalog=gcvs_catalog,
+                                n_periods=n_periods,
                             )
                         except RuntimeError as error:
                             print(
@@ -2096,6 +2116,7 @@ def plotGCVSStarsFromArchive(
                                 temp_dir,
                                 filename,
                                 gcvs_catalog,
+                                n_periods=n_periods,
                             )
 
                     constellation_number = getattr(
@@ -2244,6 +2265,13 @@ def main(argv=None):
         help="If provided, save the phase-folded multi-panel plot.",
     )
     arg_parser.add_argument(
+        "--n-periods",
+        type=int,
+        default=1,
+        metavar="COUNT",
+        help="Fold over COUNT distinct periods (default: 1, existing display).",
+    )
+    arg_parser.add_argument(
         "--output-dir",
         default=DEFAULT_PLOT_DIR,
         metavar="PATH",
@@ -2344,6 +2372,8 @@ def main(argv=None):
         arg_parser.error("--n-brightest must be greater than zero")
     if args.period_days is not None and args.period_days <= 0:
         arg_parser.error("--period-days must be greater than zero")
+    if args.n_periods < 1:
+        arg_parser.error("--n-periods must be a positive integer")
     if args.gcvs_min_observations < 1:
         arg_parser.error("--gcvs-min-observations must be positive")
     if not 0.0 < args.gcvs_match_radius_deg <= 180.0:
@@ -2377,6 +2407,7 @@ def main(argv=None):
             match_radius_deg=args.gcvs_match_radius_deg,
             method=args.method,
             include_station_map=args.include_station_map,
+            n_periods=args.n_periods,
         )
         if output_paths:
             print("Created flattened GCVS PDF at {}".format(output_paths[0]))
@@ -2415,6 +2446,7 @@ def main(argv=None):
             username=args.remote_username,
             key_filename=args.remote_key,
             known_hosts=args.remote_known_hosts,
+            n_periods=args.n_periods,
         )
         print(
             "Created combined PDF at {}".format(
@@ -2477,6 +2509,7 @@ def main(argv=None):
             method=selected_method,
             output_dir=args.output_dir,
             include_station_map=args.include_station_map,
+            n_periods=args.n_periods,
         )
         if args.show:
             plt.show()

@@ -1247,7 +1247,7 @@ class Query:
         return np.array([]), np.array([])
 
     @_profiled_query_method
-    def phaseFold(self, period_days, epoch=None):
+    def phaseFold(self, period_days, epoch=None, n_periods=1):
         """Phase-fold the target's raw light curve.
 
         Arguments:
@@ -1256,18 +1256,20 @@ class Query:
         Keyword arguments:
             epoch: [float or None] Reference Julian date for phase zero. If
                 omitted, the earliest observation is used.
+            n_periods: [int] Number of distinct periods in the folded interval.
+                One retains the three-cycle display.
 
         Return:
-            [tuple] Phase values repeated across three cycles, matching
+            [tuple] Phase values in units of the original period, matching
             magnitudes, and the epoch used.
 
         Raises:
             RuntimeError: If the light curve is empty.
             ValueError: If the period is not positive.
         """
-        return self._phase_fold_query(period_days, epoch)
+        return self._phase_fold_query(period_days, epoch, n_periods=n_periods)
 
-    def _phase_fold_query(self, period_days, epoch=None, method=None):
+    def _phase_fold_query(self, period_days, epoch=None, method=None, n_periods=1):
         """Phase-fold raw or differential photometry using the selected method.
 
         Arguments:
@@ -1277,10 +1279,10 @@ class Query:
             epoch: [float or None] Reference Julian date for phase zero.
             method: [str or None] Differential method; ``None`` selects the raw
                 target light curve.
+            n_periods: [int] Number of distinct periods in the folded interval.
 
         Return:
-            [tuple] Phase values repeated across three cycles, magnitudes, and
-            the epoch used.
+            [tuple] Phase values, magnitudes, and the epoch used.
 
         Raises:
             RuntimeError: If no observations are available.
@@ -1295,10 +1297,10 @@ class Query:
             jd, magnitude = differential[:2]
         if not len(jd):
             raise RuntimeError("No observations available to phase fold")
-        return self._phase_fold_data(jd, magnitude, period_days, epoch)
+        return self._phase_fold_data(jd, magnitude, period_days, epoch, n_periods)
 
     @_profiled_query_method
-    def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None):
+    def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None, n_periods=1):
         """Phase-fold the differential light curve.
 
         Arguments:
@@ -1309,20 +1311,30 @@ class Query:
                 ``differentialLightCurve``.
             epoch: [float or None] Reference Julian date for phase zero. If
                 omitted, the earliest differential observation is used.
+            n_periods: [int] Number of distinct periods in the folded interval.
+                One retains the three-cycle display.
 
         Return:
-            [tuple] Phase values repeated across three cycles, differential
-            magnitudes, and the epoch used.
+            [tuple] Phase values, differential magnitudes, and the epoch used.
 
         Raises:
             RuntimeError: If no differential observations are available.
             ValueError: If the period is not positive or the method is invalid.
         """
-        return self._phase_fold_query(period_days, epoch, method=method)
+        return self._phase_fold_query(period_days, epoch, method=method, n_periods=n_periods)
 
     @staticmethod
-    def _phase_fold_data(jd, mag, period_days, epoch=None):
-        """Compute wrapped phases and repeat data over three adjacent cycles.
+    def _validate_n_periods(n_periods):
+        if (
+            isinstance(n_periods, bool)
+            or not isinstance(n_periods, (int, np.integer))
+            or n_periods < 1
+        ):
+            raise ValueError("n_periods must be a positive integer")
+
+    @staticmethod
+    def _phase_fold_data(jd, mag, period_days, epoch=None, n_periods=1):
+        """Compute wrapped phases, repeating a single period over three cycles.
 
         Arguments:
             jd: [array-like] Observation Julian dates.
@@ -1332,9 +1344,11 @@ class Query:
         Keyword arguments:
             epoch: [float or None] Reference Julian date. Defaults to the
                 earliest input date.
+            n_periods: [int] Number of distinct periods to fold together.
 
         Return:
-            [tuple] Three-cycle phase array, tiled magnitude array, and epoch.
+            [tuple] Phase array, matching magnitudes, and epoch. For one period,
+            observations are repeated over three cycles.
 
         Raises:
             ValueError: If there are no observations or the period is not
@@ -1346,8 +1360,13 @@ class Query:
             raise ValueError("Cannot phase fold an empty light curve")
         if period_days <= 0:
             raise ValueError("period_days must be greater than zero")
+        Query._validate_n_periods(n_periods)
         if epoch is None:
             epoch = np.min(jd)
+
+        if n_periods != 1:
+            phase = ((jd - epoch) / period_days + n_periods / 2.0) % n_periods
+            return phase - n_periods / 2.0, mag, epoch
 
         phase = ((jd - epoch) / period_days) % 1.0
         phase[phase > 0.5] -= 1.0

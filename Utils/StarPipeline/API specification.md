@@ -288,6 +288,12 @@ earliest observation in the selected light curve is used. Phases are wrapped
 to the central cycle around zero and the values are repeated over three
 adjacent cycles for plotting. The plotting functions normally display phase
 from -1 to +1. Periods must be positive; an empty light curve raises an error.
+Set `n_periods` to a positive integer greater than one to fold over that many
+consecutive stellar periods instead. For example, `period_days=0.3` and
+`n_periods=5` fold observations modulo 1.5 days, returning each observation
+once with phase in `[-2.5, 2.5)` in units of the original 0.3-day period.
+The same epoch must be supplied to compare independently folded light curves.
+Remote queries using this option require an updated QueryServer.
 
 ## Plotting
 
@@ -322,6 +328,9 @@ and differences in photometric band can affect the comparison. Set
 contributing stations at the bottom. It returns the Matplotlib figure and
 leaves it open; callers that do not need it should close it. Plotting is
 headless by default.
+The phase plotting functions accept `n_periods`; when greater than one, both
+phase panels span `-n_periods/2` to `+n_periods/2` and bin each interval
+independently, retaining the configured number of bins per stellar period.
 
 `Utils.StarPipeline.GCVS.GCVS` reads the pipe-delimited `share/gcvs5.txt`
 catalog. `expectedMagnitude(ra, dec, jd)` matches the nearest entry by
@@ -366,6 +375,16 @@ at least 1,000 observations in
 `/archive/lightcurves/data/stars/star`; override the threshold with
 `--gcvs-min-observations COUNT`, the archive root with `--archive-path PATH`,
 and the coordinate match radius with `--gcvs-match-radius-deg DEGREES`.
+Use `--n-periods COUNT` with GCVS PDF, CSV PDF, or single-query plots to
+display distinct periods instead of repeating one. The default is 1, which
+preserves the existing plots, including raw-only GCVS fallback pages.
+For example:
+
+```bash
+~/vRMS/bin/python Utils/StarPipeline/Plots.py \
+    --config .config --gcvs-pdf-output ./gcvs.pdf --n-periods 5
+```
+
 To query the archive through `QueryServer`, supply `host`, `port`, `username`,
 and `key_filename` keyword arguments (and optionally `known_hosts` and
 `passphrase`). The client-side catalogue still resolves reference coordinates;

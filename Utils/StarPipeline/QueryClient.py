@@ -218,15 +218,26 @@ class QueryClient:
     def timeProfile(self):
         return self._request("timeProfile")
 
-    def phaseFold(self, period_days, epoch=None):
-        return self._request("phaseFold", period_days, epoch=epoch)
+    def phaseFold(self, period_days, epoch=None, n_periods=1):
+        from Utils.StarPipeline.Query import Query
 
-    def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None):
+        Query._validate_n_periods(n_periods)
+        options = {"epoch": epoch}
+        if n_periods != 1:
+            options["n_periods"] = n_periods
+        return self._request("phaseFold", period_days, **options)
+
+    def phaseFoldDifferential(self, period_days, method="ensemble_mean", epoch=None, n_periods=1):
+        from Utils.StarPipeline.Query import Query
+
+        Query._validate_n_periods(n_periods)
+        options = {"method": method, "epoch": epoch}
+        if n_periods != 1:
+            options["n_periods"] = n_periods
         return self._request(
             "phaseFoldDifferential",
             period_days,
-            method=method,
-            epoch=epoch,
+            **options,
         )
 
     OBSERVATION_DTYPE = _ObservationDtype()
