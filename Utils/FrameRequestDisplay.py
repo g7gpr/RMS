@@ -29,7 +29,7 @@ import RMS.ConfigReader as cr
 
 DEFAULT_HOURS = 36.0
 HTTP_TIMEOUT_S = 60
-REQUEST_INTERVAL_S = 2.0
+REQUEST_INTERVAL_S = 10.0
 STATION_PATTERN = re.compile(r"[A-Z]{2}[0-9A-Z]{4}\Z")
 
 
