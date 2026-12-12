@@ -159,30 +159,32 @@ trends can also contribute to the scatter score.
 ## Incremental compacted archive
 
 Raw per-session files remain authoritative and are never removed by
-compaction. The compactor adds immutable, compressed NumPy chunks, partitioned
+compaction. The compactor adds immutable NumPy chunks, partitioned
 by star and session-start year. Each chunk can contain observations from
 multiple stations:
 
 ```text
 <star>/.compacted/<year>/
     manifest.json
-    chunk_<unique-id>.npz
+    chunk_<unique-id>.npy
+    chunk_<unique-id>.json
 ```
 
-Each chunk stores:
+Each `.npy` chunk contains a two-dimensional array of 11-column `int16` rows,
+using the same encoding as schema `000` session files. A matching JSON sidecar
+lists each source path, its starting row and row count, the number of discarded
+observations, and its decoded filename metadata (station, schema, session
+start JD, catalogue magnitude and coordinates, and pixel scale). Session
+metadata is stored once per session rather than once per observation. Source
+rows from schema `001` are retained only when all their values fit in `int16`;
+other rows are discarded individually and reported in the log and sidecar.
+The authoritative raw files are unchanged, and uncompacted raw files retain
+their normal behaviour until they are compacted.
 
-| Array | Contents |
-|---|---|
-| `observations` | Structured observations with the same fields and dtype as `Query.OBSERVATION_DTYPE` |
-| `source_ids` | Original session filename path relative to the star directory, including its station directory, repeated for each observation |
-| `session_start_jd` | Session start Julian date, repeated for each observation |
-
-The observation records retain station, observation time, catalogue magnitude
-and coordinates, and pixel scale per observation. In particular, pixel scale
-is not assumed constant across stations or sessions. `source_ids` and
-`session_start_jd` preserve session provenance previously available from
-source filenames. The manifest lists every source file included in its chunks
-across all stations and the chunk files themselves.
+The version 3 manifest lists every source file included in its chunks across
+all stations, together with the chunk and sidecar filenames. Older compacted
+formats are not supported; rebuild the compacted archive from raw session
+files before querying it with this version.
 
 The compaction worker scans all stations for each star. The first run for a
 star/year compacts all of its source files immediately, even when fewer than
@@ -190,12 +192,13 @@ the configured threshold are present. Later runs add a chunk when at least
 `--min-new-files` uncompacted sessions have accumulated across all stations
 for that star/year (default: 10). Files below the threshold remain available
 to queries as raw files and are picked up by a later run. A lock serializes
-compaction for an individual star/year. Chunks are written first; then the
+compaction for an individual star/year. Chunks and sidecars are written first; then the
 manifest is atomically replaced. An interrupted run therefore leaves the
 previous manifest and all raw source files intact. Unreferenced chunk files
 from an interrupted publication are harmless and are not read.
 
-The query reader loads the chunks listed in each manifest, then reads only raw
+The query reader loads each chunk array once and reconstructs its sessions
+from their sidecar metadata, then reads only raw
 files whose relative source paths are not listed as compacted. It never removes
 or modifies source sessions. Query results continue to use the same structured
 observation dtype regardless of whether a row came from a compacted chunk or a

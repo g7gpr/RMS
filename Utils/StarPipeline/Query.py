@@ -443,21 +443,8 @@ class Query:
         return mask
 
     @staticmethod
-    def loadObservationFile(filename):
-        """Decode one authoritative NumPy archive file into observations.
-
-        Arguments:
-            filename: [str or Path] Path to an archive ``.npy`` file. Its name
-                supplies station, session time, catalogue coordinates and
-                magnitude, while its 11 columns contain measured data.
-
-        Return:
-            [np.ndarray] Structured observations using ``OBSERVATION_DTYPE``.
-
-        Raises:
-            ValueError: If the array does not contain exactly 11 columns.
-            OSError: If the file cannot be read.
-        """
+    def _observation_file_metadata(filename):
+        """Decode the session metadata carried by an observation filename."""
         filename = Path(filename)
         filename_parts = filename.stem.split("_")
         if len(filename_parts) == 9:
@@ -480,30 +467,65 @@ class Query:
             f"{date_str}_{time_str}_{usec_str}",
             "%Y%m%d_%H%M%S_%f",
         )
-        cat_mag = int(cat_mag_str) / 1e6
-        cat_ra = int(cat_ra_str) / 1e6
-        cat_dec = int(cat_dec_str) / 1e6
-        pixel_scale = int(scale_str) / 1000
+        return {
+            "station": station,
+            "schema": schema_version,
+            "session_start_jd": datetime2JD(session_date),
+            "cat_mag": int(cat_mag_str) / 1e6,
+            "cat_ra": int(cat_ra_str) / 1e6,
+            "cat_dec": int(cat_dec_str) / 1e6,
+            "pixel_scale": int(scale_str) / 1000,
+        }
 
-        data = np.load(filename)
+    @staticmethod
+    def _validate_observation_array(data, metadata, source):
+        schema_version = metadata["schema"]
         expected_dtype = np.dtype(np.int16 if schema_version == "000" else np.int32)
         if data.dtype != expected_dtype:
             raise ValueError(
-                f"Schema {schema_version} expects {expected_dtype} data, got {data.dtype} in {filename}"
+                f"Schema {schema_version} expects {expected_dtype} data, got {data.dtype} in {source}"
             )
-        if data.size == 0:
-            return np.empty(0, dtype=Query.OBSERVATION_DTYPE)
+        if data.shape == (0,):
+            return np.empty((0, 11), dtype=expected_dtype)
         if data.ndim == 1:
             data = data.reshape(1, -1)
         if data.ndim != 2 or data.shape[1] != 11:
             raise ValueError(
-                f"Unexpected array shape {data.shape} in {filename}"
+                f"Unexpected array shape {data.shape} in {source}"
             )
+        return data
 
+    @staticmethod
+    def loadObservationFile(filename):
+        """Decode an authoritative NumPy session file into structured observations.
+
+        The filename supplies station, session time, catalogue coordinates and
+        magnitude; the array contains the 11 encoded measurement columns.
+
+        Raises:
+            ValueError: If the filename, array dtype or shape is invalid.
+            OSError: If the file cannot be read.
+        """
+        metadata = Query._observation_file_metadata(filename)
+        data = Query._validate_observation_array(
+            np.load(filename, allow_pickle=False), metadata, filename
+        )
+        return Query._decode_observation_array(data, metadata)
+
+    @staticmethod
+    def _decode_observation_array(data, metadata):
+        """Reconstruct observations from encoded rows and session metadata."""
+        station = metadata["station"]
+        cat_mag = metadata["cat_mag"]
+        cat_ra = metadata["cat_ra"]
+        cat_dec = metadata["cat_dec"]
+        pixel_scale = metadata["pixel_scale"]
         observations = np.empty(len(data), dtype=Query.OBSERVATION_DTYPE)
+        if not len(data):
+            return observations
         observations["station"] = station
         observations["jd"] = (
-            datetime2JD(session_date) + data[:, 0].astype(np.float64) / 10000.0
+            metadata["session_start_jd"] + data[:, 0].astype(np.float64) / 10000.0
         )
         observations["obs_mag"] = cat_mag + data[:, 1] / 100.0
         observations["cat_mag"] = cat_mag
@@ -548,13 +570,19 @@ class Query:
             return []
 
         if stations_list is None:
-            return sorted(star_dir.rglob("*.npy"))
+            return sorted(
+                path for path in star_dir.rglob("*.npy")
+                if not any(part.startswith(".") for part in path.relative_to(star_dir).parts)
+            )
 
         files = []
         for station_id in stations_list:
             station_dir = star_dir / station_id
             if station_dir.exists():
-                files.extend(station_dir.rglob("*.npy"))
+                files.extend(
+                    path for path in station_dir.rglob("*.npy")
+                    if not any(part.startswith(".") for part in path.relative_to(station_dir).parts)
+                )
         return sorted(files)
 
     def _get_observations(self, star_name, stations_list=None):
@@ -620,9 +648,10 @@ class Query:
             for manifest_path in sorted(compact_root.glob("*/manifest.json")):
                 with manifest_path.open("r", encoding="utf-8") as manifest_file:
                     manifest = json.load(manifest_file)
-                if manifest.get("format_version") != 2:
+                if manifest.get("format_version") != 3:
                     raise ValueError(
-                        f"Unsupported compacted archive format in {manifest_path}"
+                        f"Unsupported compacted archive format in {manifest_path}; "
+                        "rebuild the compacted archive"
                     )
 
                 source_files = manifest.get("source_files")
@@ -639,8 +668,10 @@ class Query:
                     for source_id in source_files
                 ):
                     raise ValueError(f"Invalid source path in compacted manifest: {manifest_path}")
-                covered_sources.update(source_files)
-
+                if len(set(source_files)) != len(source_files):
+                    raise ValueError(f"Duplicate source in compacted manifest: {manifest_path}")
+                manifest_sources = set(source_files)
+                chunk_sources_seen = set()
                 for chunk in chunks:
                     if not isinstance(chunk, dict):
                         raise ValueError(f"Invalid chunk entry in {manifest_path}")
@@ -649,45 +680,76 @@ class Query:
                         not isinstance(chunk_name, str)
                         or Path(chunk_name).name != chunk_name
                         or chunk_name in {".", ".."}
-                        or not chunk_name.endswith(".npz")
+                        or not chunk_name.endswith(".npy")
                     ):
                         raise ValueError(f"Invalid compacted chunk path in {manifest_path}")
+                    sidecar_name = chunk.get("sidecar")
+                    if (
+                        not isinstance(sidecar_name, str)
+                        or sidecar_name != Path(chunk_name).stem + ".json"
+                    ):
+                        raise ValueError(f"Invalid compacted sidecar path in {manifest_path}")
                     chunk_path = manifest_path.parent / chunk_name
-                    with np.load(chunk_path, allow_pickle=False) as compacted:
-                        observations = compacted["observations"]
-                        source_ids = compacted["source_ids"]
-                        session_start_jd = compacted["session_start_jd"]
+                    with (manifest_path.parent / sidecar_name).open("r", encoding="utf-8") as sidecar_file:
+                        sidecar = json.load(sidecar_file)
+                    data = np.load(chunk_path, allow_pickle=False)
                     self._record_profile_count("compacted_chunks_loaded")
                     chunk_sources = chunk.get("source_files")
                     if (
                         not isinstance(chunk_sources, list)
                         or any(not isinstance(source_id, str) for source_id in chunk_sources)
-                        or not set(chunk_sources) <= set(source_files)
+                        or len(set(chunk_sources)) != len(chunk_sources)
+                        or not set(chunk_sources) <= manifest_sources
+                        or chunk_sources_seen.intersection(chunk_sources)
                     ):
                         raise ValueError(f"Invalid chunk source list in {manifest_path}")
+                    chunk_sources_seen.update(chunk_sources)
                     if (
-                        source_ids.dtype.kind != "U"
-                        or not set(source_ids.tolist()) <= set(chunk_sources)
+                        data.dtype != np.dtype(np.int16)
+                        or data.ndim != 2
+                        or data.shape[1] != 11
+                        or type(chunk.get("observation_count")) is not int
+                        or chunk["observation_count"] != len(data)
                     ):
-                        raise ValueError(f"Chunk source IDs do not match manifest {manifest_path}")
-                    if observations.dtype != self.OBSERVATION_DTYPE:
-                        raise ValueError(
-                            f"Unexpected observation dtype in compacted chunk {chunk_path}"
-                        )
+                        raise ValueError(f"Invalid compacted chunk array in {chunk_path}")
                     if (
-                        observations.ndim != 1
-                        or source_ids.ndim != 1
-                        or session_start_jd.ndim != 1
-                        or len(observations) != len(source_ids)
-                        or len(observations) != len(session_start_jd)
+                        not isinstance(sidecar, dict)
+                        or sidecar.get("format_version") != 3
+                        or not isinstance(sidecar.get("sessions"), list)
                     ):
-                        raise ValueError(f"Invalid compacted chunk arrays in {chunk_path}")
-                    if stations_list is not None:
-                        station_mask = np.isin(observations["station"], list(stations_list))
-                        observations = observations[station_mask]
-                    observations = observations[self._date_mask(observations)]
-                    if len(observations):
-                        arrays.append(observations)
+                        raise ValueError(f"Invalid compacted sidecar for {chunk_path}")
+                    sessions = sidecar["sessions"]
+                    if len(sessions) != len(chunk_sources):
+                        raise ValueError(f"Invalid session count for {chunk_path}")
+                    offset = 0
+                    for session, source_id in zip(sessions, chunk_sources):
+                        if (
+                            not isinstance(session, dict)
+                            or session.get("source_file") != source_id
+                            or type(session.get("start")) is not int
+                            or session["start"] != offset
+                            or type(session.get("count")) is not int
+                            or session["count"] < 0
+                            or type(session.get("discarded_count")) is not int
+                            or session["discarded_count"] < 0
+                            or session["count"] > len(data) - offset
+                        ):
+                            raise ValueError(f"Invalid session range in {chunk_path}")
+                        metadata = session.get("metadata")
+                        if metadata != self._observation_file_metadata(source_id):
+                            raise ValueError(f"Invalid session metadata in {chunk_path}")
+                        end = offset + session["count"]
+                        if stations_list is None or metadata["station"] in stations_list:
+                            observations = self._decode_observation_array(data[offset:end], metadata)
+                            observations = observations[self._date_mask(observations)]
+                            if len(observations):
+                                arrays.append(observations)
+                        offset = end
+                    if offset != len(data):
+                        raise ValueError(f"Session ranges do not cover {chunk_path}")
+                if chunk_sources_seen != manifest_sources:
+                    raise ValueError(f"Manifest sources do not match chunks in {manifest_path}")
+                covered_sources.update(source_files)
 
         for station_dir in station_dirs:
             for filename in sorted(station_dir.rglob("*.npy")):

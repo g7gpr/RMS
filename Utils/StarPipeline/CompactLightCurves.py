@@ -2,7 +2,8 @@
 
 Raw session files remain authoritative and are never removed. Compacted chunks
 and their manifests are published atomically so queries can safely read both
-compacted and not-yet-compacted observations.
+compacted and not-yet-compacted observations. Individual observations with
+values outside the int16 range are excluded from compacted chunks.
 """
 
 import argparse
@@ -21,7 +22,7 @@ from RMS.Astrometry.Conversions import datetime2JD
 
 
 _LOG = logging.getLogger(__name__)
-_FORMAT_VERSION = 2
+_FORMAT_VERSION = 3
 _COMPACTION_DIR = ".compacted"
 
 
@@ -68,7 +69,7 @@ def _atomic_write_json(filename, data):
             temporary_path.unlink()
 
 
-def _atomic_write_chunk(filename, observations, source_ids, session_start_jd):
+def _atomic_write_chunk(filename, observations):
     temporary_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -79,12 +80,7 @@ def _atomic_write_chunk(filename, observations, source_ids, session_start_jd):
             delete=False,
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-            np.savez_compressed(
-                temporary_file,
-                observations=observations,
-                source_ids=source_ids,
-                session_start_jd=session_start_jd,
-            )
+            np.save(temporary_file, observations, allow_pickle=False)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         os.replace(str(temporary_path), str(filename))
@@ -157,46 +153,53 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
         from Utils.StarPipeline.Query import Query
 
         observation_arrays = []
-        source_id_arrays = []
-        session_start_arrays = []
+        sessions = []
+        start = 0
+        limits = np.iinfo(np.int16)
         for source_id, source_path in pending:
-            observations = Query.loadObservationFile(source_path)
-            _, session_start = _session_metadata(source_path)
-            observation_arrays.append(observations)
-            source_id_arrays.append(
-                np.full(len(observations), source_id, dtype=f"<U{max(1, len(source_id))}")
+            metadata = Query._observation_file_metadata(source_path)
+            data = Query._validate_observation_array(
+                np.load(source_path, allow_pickle=False), metadata, source_path
             )
-            session_start_arrays.append(
-                np.full(len(observations), session_start, dtype=np.float64)
-            )
+            discarded = 0
+            if data.dtype == np.dtype(np.int32):
+                fits = np.all((data >= limits.min) & (data <= limits.max), axis=1)
+                discarded = int(np.count_nonzero(~fits))
+                if discarded:
+                    _LOG.warning(
+                        "%s: discarded %d of %d observations outside int16 range",
+                        source_path, discarded, len(data),
+                    )
+                data = data[fits].astype(np.int16)
+            observation_arrays.append(data)
+            sessions.append({
+                "source_file": source_id,
+                "start": start,
+                "count": len(data),
+                "discarded_count": discarded,
+                "metadata": metadata,
+            })
+            start += len(data)
 
         observations = (
             np.concatenate(observation_arrays)
             if observation_arrays
-            else np.empty(0, dtype=Query.OBSERVATION_DTYPE)
-        )
-        source_ids = (
-            np.concatenate(source_id_arrays)
-            if source_id_arrays
-            else np.empty(0, dtype="<U1")
-        )
-        session_start_jd = (
-            np.concatenate(session_start_arrays)
-            if session_start_arrays
-            else np.empty(0, dtype=np.float64)
+            else np.empty((0, 11), dtype=np.int16)
         )
 
-        chunk_name = f"chunk_{uuid.uuid4().hex}.npz"
-        _atomic_write_chunk(
-            compact_dir / chunk_name,
-            observations,
-            source_ids,
-            session_start_jd,
-        )
+        chunk_stem = f"chunk_{uuid.uuid4().hex}"
+        chunk_name = f"{chunk_stem}.npy"
+        sidecar_name = f"{chunk_stem}.json"
+        _atomic_write_chunk(compact_dir / chunk_name, observations)
+        _atomic_write_json(compact_dir / sidecar_name, {
+            "format_version": _FORMAT_VERSION,
+            "sessions": sessions,
+        })
         manifest["format_version"] = _FORMAT_VERSION
         manifest["source_files"] = sorted(completed_sources | {source_id for source_id, _ in pending})
         manifest["chunks"].append({
             "file": chunk_name,
+            "sidecar": sidecar_name,
             "source_files": [source_id for source_id, _ in pending],
             "observation_count": len(observations),
         })
@@ -220,7 +223,8 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
     The first compaction for a year includes all available source sessions.
     Later compactions run when at least ``min_new_files`` un-compacted sessions
     are available across all stations observing that star. Smaller pending
-    sets remain readable as raw files.
+    sets remain readable as raw files. Rows with values outside the int16 range
+    are discarded from the compacted output, not from the source files.
     """
     archive_root = Path(archive_root).expanduser()
     if not archive_root.is_dir():
