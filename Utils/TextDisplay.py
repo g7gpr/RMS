@@ -1,5 +1,7 @@
-""" Console display of which cameras will next observe objects. First stage: build a dictionary of the approximate
-    location, pointing and field of view of the requested stations from the public GMN station coordinates file.
+""" Console display of which cameras will next observe objects.
+
+    The Lambert (0-1) column is the normalized Lambertian-sphere phase function at closest approach. It accounts
+    for the Sun-object-observer angle, but not object size, albedo, or range.
 """
 
 from __future__ import print_function, division, absolute_import
@@ -28,7 +30,7 @@ TIME_STEP_S = 5.0
 MAX_SUN_ALT = -5.5
 
 # The object must be at least this high above the horizon (deg)
-MIN_ALT = 10.0
+MIN_ALT = 10
 
 # Compute and display predictions one hour at a time.
 CHUNK_HOURS = 1.0
@@ -258,6 +260,26 @@ def darkSampleIndices(times, sun_altitude):
     return np.flatnonzero(dark)
 
 
+def lambertianBrightness(satellite_to_sun, satellite_to_observer):
+    """ Normalized reflected brightness of a Lambertian sphere at the given phase geometry.
+
+    Both vectors point from the object, in the same Cartesian coordinate frame. The result is one at full
+    phase and zero at new phase; it does not include object size, albedo, or distance falloff.
+    """
+
+    sun = np.asarray(satellite_to_sun, dtype=float)
+    observer = np.asarray(satellite_to_observer, dtype=float)
+    if sun.shape != (3,) or observer.shape != (3,):
+        raise ValueError("Phase geometry requires two three-dimensional vectors")
+    sun_norm = np.linalg.norm(sun)
+    observer_norm = np.linalg.norm(observer)
+    if not np.isfinite(sun_norm) or not np.isfinite(observer_norm) or sun_norm == 0 or observer_norm == 0:
+        raise ValueError("Phase geometry vectors must be finite and nonzero")
+    cos_phase = np.clip(np.dot(sun/sun_norm, observer/observer_norm), -1.0, 1.0)
+    phase = np.arccos(cos_phase)
+    return float(np.clip((np.sin(phase) + (np.pi - phase)*cos_phase)/np.pi, 0.0, 1.0))
+
+
 def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME_STEP_S, skip=None,
         include_incomplete=False, timescale=None, ephemeris=None, sample_count=None):
     """ Find the next pass of every object through the field of view of every camera.
@@ -283,7 +305,8 @@ def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME
 
     Return:
         [list] Dictionaries with station, object, aos, los (naive UTC datetimes) and closest (time of the smallest
-            range to the station within the pass), range_km, sorted by AOS.
+            range to the station within the pass), range_km, and lambertian_brightness at closest approach,
+            sorted by AOS.
     """
 
     ts = timescale if timescale is not None else load.timescale()
@@ -337,7 +360,8 @@ def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME
             if skip and (station, name) in skip:
                 continue
 
-            alt, az, dist = (sat - observer).at(dark_times).altaz()
+            topocentric = (sat - observer).at(dark_times)
+            alt, az, dist = topocentric.altaz()
             alt_deg, az_deg = alt.degrees, az.degrees
 
             d_az = (az_deg - info["az"] + 180)%360 - 180
@@ -363,9 +387,14 @@ def predictPasses(station_dict, objects, start, hours=DEFAULT_HOURS, step_s=TIME
 
             closest = first + int(np.argmin(dist.km[first:last + 1]))
 
+            closest_time = dark_times[closest]
+            satellite_position = sat.at(closest_time).position.km
+            sun_position = (eph["sun"] - eph["earth"]).at(closest_time).position.km
+            brightness = lambertianBrightness(
+                sun_position - satellite_position, -topocentric.position.km[:, closest])
             result = {"station": station, "object": name, "aos": datetimes[dark_indices[first]],
                 "los": datetimes[dark_indices[last]], "closest": datetimes[dark_indices[closest]],
-                "range_km": float(dist.km[closest])}
+                "range_km": float(dist.km[closest]), "lambertian_brightness": brightness}
             if include_incomplete:
                 result["_incomplete"] = dark_indices[last] == n_steps - 1
             passes.append(result)
@@ -419,6 +448,7 @@ def predictIncrementally(station_dict, objects, start, hours, step_s=TIME_STEP_S
             if current["range_km"] < previous["range_km"]:
                 previous["range_km"] = current["range_km"]
                 previous["closest"] = current["closest"]
+                previous["lambertian_brightness"] = current["lambertian_brightness"]
             previous["_incomplete"] = current["_incomplete"]
 
         cache.update(found)
@@ -446,7 +476,8 @@ def utcNow():
 
 def printPasses(passes, now, header=True):
     """ Print the passes as a table, with the countdown to AOS from now (naive UTC). Passes which have ended are
-        left out. Use colours for terminal output and leave redirected output plain. """
+        left out. Lambert (0-1) is the phase-only brightness at closest approach. Use colours for terminal
+        output and leave redirected output plain. """
 
     passes = [p for p in passes if p["los"] >= now]
     colour = sys.stdout.isatty() and "NO_COLOR" not in os.environ
@@ -454,15 +485,15 @@ def printPasses(passes, now, header=True):
     green = "\033[32m" if colour else ""
     reset = "\033[0m" if colour else ""
 
-    fmt = "{:<10} {:<22} {:<20} {:<20} {:<20} {:>10} {:>10}"
+    fmt = "{:<10} {:<22} {:<20} {:<20} {:<20} {:>10} {:>12} {:>10}"
     if header:
         print(yellow + fmt.format("StationID", "Object", "AOS", "LOS", "Closest Approach", "Range (km)",
-            "AOS in") + reset)
+            "Lambert (0-1)", "AOS in") + reset)
 
     for p in passes:
         print(green + fmt.format(p["station"], p["object"][:22], *[p[k].strftime("%Y-%m-%d %H:%M:%S")
             for k in ("aos", "los", "closest")], "{:.0f}".format(p["range_km"]),
-            formatCountdown(p["aos"] - now)) + reset)
+            "{:.3f}".format(p["lambertian_brightness"]), formatCountdown(p["aos"] - now)) + reset)
 
 
 def drawDisplay(passes, computed_to, end, cycle_min, next_cycle_in):
@@ -482,6 +513,20 @@ def drawDisplay(passes, computed_to, end, cycle_min, next_cycle_in):
     sys.stdout.flush()
 
 
+def refreshDisplay(station_dict, objects, start, hours, end, cycle_min, next_cycle):
+    """ Replace the displayed predictions only after the new window is complete. """
+
+    result = None
+    for passes, computed_to in predictIncrementally(station_dict, objects, start, hours):
+        result = passes, computed_to
+
+    if result is None or result[1] < end:
+        raise RuntimeError("Prediction window did not finish")
+    passes, computed_to = result
+    drawDisplay(passes, computed_to, end, cycle_min, next_cycle - time.monotonic())
+    return passes, computed_to
+
+
 if __name__ == "__main__":
 
     arg_parser = argparse.ArgumentParser(description=""" Show which cameras will next observe objects.
@@ -497,7 +542,8 @@ if __name__ == "__main__":
     arg_parser.add_argument('-r', '--refresh', metavar='MINUTES', type=float, default=None,
         help="""Keep running and refresh the display with this cycle time. Each cycle starts this long after the
         start of the previous one, whatever the processing time (if a cycle takes longer, the next one starts
-        right after it). Not given: show the passes once and exit.""")
+        right after it). The previous table remains visible while new predictions are computed.
+        Not given: show the passes once and exit.""")
 
     arg_parser.add_argument('-c', '--config', nargs=1, metavar='CONFIG_PATH', type=str,
         help="Path to a config file which will be used instead of the default one.")
@@ -547,18 +593,11 @@ if __name__ == "__main__":
                 next_cycle += cml_args.refresh*60
 
             end = start + datetime.timedelta(seconds=int(cml_args.hours*3600/TIME_STEP_S)*TIME_STEP_S)
-            passes = []
-            emitted = set()
             if cml_args.refresh is None:
+                emitted = set()
                 printPasses([], utcNow())
                 sys.stdout.flush()
-            else:
-                drawDisplay([], start, end, cml_args.refresh, next_cycle - time.monotonic())
-
-            for passes, computed_to in predictIncrementally(stations, objects, start, cml_args.hours):
-                if cml_args.refresh is not None:
-                    drawDisplay(passes, computed_to, end, cml_args.refresh, next_cycle - time.monotonic())
-                else:
+                for passes, computed_to in predictIncrementally(stations, objects, start, cml_args.hours):
                     # Preserve AOS order if an earlier pass still crosses the chunk boundary.
                     pending = [p["aos"] for p in passes if p["_incomplete"]]
                     earliest_pending = min(pending) if pending else None
@@ -568,10 +607,10 @@ if __name__ == "__main__":
                     printPasses(ready, utcNow(), header=False)
                     emitted.update((p["station"], p["object"]) for p in ready)
                     sys.stdout.flush()
-
-            if cml_args.refresh is None:
                 break
 
+            passes, computed_to = refreshDisplay(stations, objects, start, cml_args.hours, end,
+                cml_args.refresh, next_cycle)
             if next_cycle < time.monotonic():
                 next_cycle = time.monotonic()
 
@@ -579,13 +618,12 @@ if __name__ == "__main__":
             tick = time.monotonic()
             while True:
 
-                drawDisplay(passes, computed_to, end, cml_args.refresh, next_cycle - time.monotonic())
-
                 tick += 1.0
                 if tick >= next_cycle:
                     break
 
                 time.sleep(max(0, tick - time.monotonic()))
+                drawDisplay(passes, computed_to, end, cml_args.refresh, next_cycle - time.monotonic())
 
             time.sleep(max(0, next_cycle - time.monotonic()))
 
