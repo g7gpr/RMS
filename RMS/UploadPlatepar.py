@@ -1,6 +1,7 @@
 """Upload the active platepar when it differs from the last successful upload."""
 
 import argparse
+import datetime
 import os
 import posixpath
 import tempfile
@@ -16,6 +17,44 @@ from RMS.UploadManager import createRemoteDirectory, getSSHAndSFTP
 log = getLogger("rmslogger")
 
 
+def latestArchivedPlatepar(config):
+    """ Find the platepar path in the latest dated archived observation directory.
+
+    Arguments:
+        config: [Config] RMS configuration containing the data and archive directories.
+
+    Return:
+        [str or None] Path to the platepar in the latest observation directory, or None if there are no
+            dated archive directories. The path may not exist if the latest directory has no platepar.
+    """
+
+    archive_dir = os.path.join(os.path.expanduser(config.data_dir), config.archived_dir)
+    latest = None
+
+    try:
+        entries = os.scandir(archive_dir)
+    except FileNotFoundError:
+        return None
+
+    with entries:
+        for entry in entries:
+            parts = entry.name.rsplit("_", 3)
+            if (len(parts) != 4 or not parts[0] or
+                    tuple(map(len, parts[1:])) != (8, 6, 6) or
+                    not all(part.isdigit() for part in parts[1:]) or not entry.is_dir()):
+                continue
+            try:
+                date = datetime.datetime.strptime("_".join(parts[1:]), "%Y%m%d_%H%M%S_%f")
+            except ValueError:
+                continue
+            if latest is None or (date, entry.name) > (latest[0], latest[1]):
+                latest = date, entry.name
+
+    if latest is None:
+        return None
+    return os.path.join(archive_dir, latest[1], os.path.basename(config.platepar_name))
+
+
 def uploadActivePlatepar(config, *, force=False):
     """ Upload a changed active platepar and record the uploaded platepar locally.
 
@@ -24,16 +63,17 @@ def uploadActivePlatepar(config, *, force=False):
         Symbolic links are permitted.
         The server copy is stored under config.remote_dir/active_platepar with the active platepar's filename.
 
+        A platepar matching the latest dated archive is treated as already uploaded without creating a local copy.
         A failed upload never updates the local copy.
 
     Arguments:
         config: [Config] RMS configuration containing platepar paths and SSH connection settings.
 
     Keyword arguments:
-        force: [bool] Upload even if the last uploaded copy matches. False by default.
+        force: [bool] Upload even if the last uploaded copy or latest archived platepar matches. False by default.
 
     Return:
-        [bool] True if the local copy already matches or the upload succeeds; False on an error.
+        [bool] True if a comparison copy matches or the upload succeeds; False on an error.
     """
 
     # Compute the path to the active platepar
@@ -77,7 +117,7 @@ def uploadActivePlatepar(config, *, force=False):
     remote_pending = False
 
 
-    # Compare the active platepar text against the last uploaded copy unless an upload is forced
+    # Compare the active platepar text against the latest archive and last uploaded copy unless an upload is forced
     # This makes the code resilient against platepar implementation changes.
 
     try:
@@ -85,6 +125,16 @@ def uploadActivePlatepar(config, *, force=False):
             active_text = active_file.read()
 
         if not force:
+            archived_path = latestArchivedPlatepar(config)
+            if archived_path is not None:
+                try:
+                    with open(archived_path, "r", encoding="utf-8", newline="") as archived_file:
+                        if archived_file.read() == active_text:
+                            log.info("Active platepar matches the latest archived platepar: %s", archived_path)
+                            return True
+                except FileNotFoundError:
+                    log.info("No platepar in latest archive: %s", archived_path)
+
             try:
                 with open(last_path, "r", encoding="utf-8", newline="") as last_file:
                     if last_file.read() == active_text:
@@ -187,7 +237,7 @@ if __name__ == "__main__":
         help="Path to a config file which will be used instead of the default one.")
 
     arg_parser.add_argument('-f', '--force', action='store_true',
-        help="Upload the active platepar even if it matches the last uploaded copy.")
+        help="Upload the active platepar even if it matches the local or latest archived copy.")
 
     # Parse the command line arguments
     cml_args = arg_parser.parse_args()
