@@ -73,7 +73,7 @@ th:first-child, td:first-child { text-align: left; }
 <script>
 const $ = id => document.getElementById(id);
 if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
-let stars = [], curve = null, selectedBin = null, points = [];
+let stars = [], curve = null, catalogMagnitude = null, selectedBin = null, points = [];
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
 const skyPointers = new Map();
 let pointerPosition = null;
@@ -154,6 +154,11 @@ function drawMap() {
     ctx.fillStyle = star.period_days === null ? '#d2ddf0' : '#ffcc66';
     const radius = Math.max(1.3, Math.min(3.5, (9 - star.mag) / 2));
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+  }
+  if (camera.fov < 8) {
+    ctx.fillStyle = '#ddd'; ctx.font = '12px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    for (const point of visibleStars) ctx.fillText(point.star.name, point.x + 7, point.y);
   }
   updateCoordinates();
 }
@@ -275,7 +280,8 @@ $('sky').addEventListener('wheel', e => {
 function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   const [ctx, w, h] = setup(canvas), margin = {left: 80, right: 25, top: 25, bottom: 60};
   ctx.clearRect(0, 0, w, h);
-  const xs = data.map(d => d.x), values = data.flatMap(d => [d.mean - (d.error || 0), d.mean + (d.error || 0)]);
+  const xs = data.map(d => d.x), values = data.flatMap(d =>
+    [d.mean + catalogMagnitude - (d.error || 0), d.mean + catalogMagnitude + (d.error || 0)]);
   let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
   if (limits) { xmin = limits[0]; xmax = limits[1]; }
   if (xmin === xmax) { xmin -= .5; xmax += .5; }
@@ -296,13 +302,13 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   }
   ctx.fillText(xLabel, w / 2 - 50, h - 10);
   ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
-  ctx.fillText('Differential magnitude', 0, 0); ctx.restore();
+  ctx.fillText('Catalogue-referenced magnitude', 0, 0); ctx.restore();
   ctx.strokeStyle = '#2466a5'; ctx.fillStyle = '#2466a5';
   const plotted = [];
   for (const item of data) {
-    const x = px(item.x), y = py(item.mean);
+    const x = px(item.x), y = py(item.mean + catalogMagnitude);
     if (item.error != null) {
-      const top = py(item.mean - item.error), bottom = py(item.mean + item.error);
+      const top = py(item.mean + catalogMagnitude - item.error), bottom = py(item.mean + catalogMagnitude + item.error);
       ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom);
       ctx.moveTo(x - 3, top); ctx.lineTo(x + 3, top);
       ctx.moveTo(x - 3, bottom); ctx.lineTo(x + 3, bottom); ctx.stroke();
@@ -319,11 +325,11 @@ function drawCurve() {
 }
 function showBin(bin) {
   selectedBin = bin; $('curve-view').hidden = true; $('bin-view').hidden = false;
-  $('bin-title').textContent = `Bin ${bin.index + 1}: ${curve.period_days ? 'phase' : 'JD'} ${bin.x.toFixed(5)}; mean ${fmt(bin.mean)} ± ${fmt(bin.error)} (${bin.count} observations)`;
+  $('bin-title').textContent = `Bin ${bin.index + 1}: ${curve.period_days ? 'phase' : 'JD'} ${bin.x.toFixed(5)}; mean ${fmt(bin.mean + catalogMagnitude)} ± ${fmt(bin.error)} (${bin.count} observations)`;
   const body = $('station-table'); body.replaceChildren();
   bin.stations.forEach(station => {
     const row = body.insertRow();
-    [station.station, fmt(station.mean), fmt(station.error), String(station.count)].forEach(value => {
+    [station.station, fmt(station.mean + catalogMagnitude), fmt(station.error), String(station.count)].forEach(value => {
       row.insertCell().textContent = value;
     });
   });
@@ -354,9 +360,11 @@ async function start() {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})
     });
     curve = result.curve;
+    catalogMagnitude = result.star.mag;
     $('curve-info').textContent = (curve.period_days
       ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
       : 'No known period; unfolded across the full observation range') +
+      ` | Catalogue magnitude: ${catalogMagnitude.toFixed(3)}` +
       ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}` +
       (result.built_at ? ` | Built ${new Date(result.built_at * 1000).toISOString()}` : '');
     $('curve-view').hidden = false;

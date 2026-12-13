@@ -488,7 +488,8 @@ loaded star catalogue in a perspective view from inside the celestial sphere.
 Drag continuously around the sky and use the mouse wheel or a two-finger pinch
 to zoom; the maximum diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Choosing a star in the
-map controls search centers it at a 5-degree diagonal field of view; clicking
+map controls search centers it at a 5-degree diagonal field of view. Stars are
+labelled by catalogue name when the diagonal field of view is below 8 degrees; clicking
 the star on the map opens its light curve in the same tab. The worker refreshes the sky index, so newly
 archived stars appear without restarting the web server. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
@@ -506,6 +507,9 @@ bin to see the individual station means, counts and error bars. Missing
 references or coincident measurements are reported rather than silently
 substituting raw photometry. Sky curves are served directly from the worker's
 prebuilt cache; the separate, configurable query form still computes on demand.
+The light-curve and station plots display catalogue-referenced apparent magnitudes:
+the cached target catalogue magnitude is added to each differential mean. Error
+bars are unchanged. The JSON curve values remain differential.
 Web JSON responses use gzip when the client advertises support via
 `Accept-Encoding`; browsers decompress them automatically. Other clients can
 continue to request uncompressed JSON.

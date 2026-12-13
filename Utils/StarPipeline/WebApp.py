@@ -837,10 +837,16 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     ):
                         self._send_json(503, {"error": "Three-period light curve has not been built yet"})
                         return
+                    cached_star = entry.get("star")
+                    if (not isinstance(cached_star, dict)
+                            or not isinstance(cached_star.get("mag"), (int, float))
+                            or not math.isfinite(cached_star["mag"])):
+                        self._send_json(503, {"error": "Light-curve catalogue magnitude unavailable; rebuild the sky cache"})
+                        return
                     warning = entry.get("error")
-                    if entry.get("star") != star and not warning:
+                    if cached_star != star and not warning:
                         warning = "Star metadata changed; a rebuild is pending"
-                    self._send_json(200, {"curve": entry["curve"], "warning": warning,
+                    self._send_json(200, {"curve": curve, "star": cached_star, "warning": warning,
                                           "built_at": entry.get("built_at")})
                     return
 
