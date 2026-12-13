@@ -210,7 +210,7 @@ from RMS.EventMonitor import EventMonitor
 from RMS.DownloadMask import downloadNewMask
 from RMS.Formats.ObservationSummary import startObservationSummaryReport
 from Utils.AuditConfig import compareConfigs
-from UploadPlatepar import uploadActivePlatepar
+from RMS.UploadPlatepar import uploadActivePlatepar
 
 # Flag indicating that capturing should be stopped
 STOP_CAPTURE = False
