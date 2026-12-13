@@ -1207,11 +1207,13 @@ def startFrameRequests(config, upload_manager=None):
     if not getattr(config, "frame_requests", False):
         return None
 
+    # Only try once. If server refuses the upload, it will be tried again at the next start; avoid spamming the server.
+
     try:
         uploadActivePlatepar(config, force=False)
 
     except Exception:
-        log.exception("Frame requests: could not upload active platepar")
+        log.exception("Could not upload active platepar")
 
     try:
 
