@@ -129,7 +129,7 @@ def _select_references(query, archived_names, candidates=None):
     target_frames = set(zip(target["jd"], target["station"]))
     stations = set(target["station"])
 
-    print(f"{time.time()} Starting _reference_candidates for {archived_names}")
+    print(f"{time.time()} Starting _reference_candidates for {len(archived_names)} archived names")
     if candidates is None:
         candidates = _reference_candidates(query, archived_names)
     references = []
