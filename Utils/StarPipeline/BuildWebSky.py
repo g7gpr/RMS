@@ -7,10 +7,13 @@ import json
 import logging
 import os
 import time
+import datetime
+
 from pathlib import Path
 
 import RMS.ConfigReader as cr
 from RMS.Formats.StarCatalogQueries import Catalog
+from Tests.test_AltAzTransforms import test_xy_enu_round_trip
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.WebApp import _load_variable_stars
@@ -69,9 +72,17 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
 
     built = 0
     failed = 0
+    start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     for number, star in enumerate(period_stars, 1):
         name = star["name"]
-        print(f"Starting {name} ({number}/{len(period_stars)})")
+        if number == 1:
+            print(f"Starting {name} ({number}/{len(period_stars)})")
+        else:
+            elapsed_time = datetime.datetime.now(tz=datetime.timezone.utc) - start_time
+            average_time = elapsed_time / (number - 1)
+            completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + average_time * (len(period_stars) - number + 1)
+            print(f"Starting {name} ({number}/{len(period_stars)}), estimated completion at {completion_time.isoformat()}")
+
         previous = None
         try:
             try:
