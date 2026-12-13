@@ -125,7 +125,7 @@ function drawMap() {
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
   ctx.lineWidth = 1;
   ctx.strokeStyle = '#526171'; ctx.setLineDash([3, 5]); drawSegments(ctx, skyBoundaries, w, h);
-  ctx.strokeStyle = '#5c91c5'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h, true);
+  ctx.strokeStyle = '#2e4963'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h, true);
   visibleStars = [];
   for (const star of stars) {
     const projected = SkyGeometry.project(star.vector, camera, w, h);
