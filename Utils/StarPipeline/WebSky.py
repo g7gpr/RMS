@@ -3,6 +3,8 @@
 import csv
 import math
 import os
+import time
+
 from pathlib import Path
 
 import numpy as np
@@ -153,6 +155,7 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None, candi
         raise ValueError("No reference stars with archived observations were found")
     frame_dict = query._build_frame_dict()
     jds, magnitudes, stations = [], [], []
+    print(f"{time.time()} Found {len(references)} reference stars for {query.target_name}")
     for jd, station_frames in frame_dict.items():
         for station, frame in station_frames.items():
             target = frame.get(query.target_name)
@@ -169,6 +172,7 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None, candi
     if not jds:
         raise ValueError("No finite differential observations with matching references were found")
 
+    print(f"{time.time()} Found {len(jds)} differential observations for {query.target_name}")
     jds = np.asarray(jds)
     magnitudes = np.asarray(magnitudes)
     stations = np.asarray(stations)
