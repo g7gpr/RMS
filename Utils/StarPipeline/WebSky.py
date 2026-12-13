@@ -1,0 +1,179 @@
+"""Sky index and station-resolved light-curve bins for the web application."""
+
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+
+from Utils.StarPipeline.GCVS import GCVS
+from Utils.StarPipeline.Query import Query
+
+
+def _vectors(ra, dec):
+    ra, dec = np.radians(ra), np.radians(dec)
+    return np.column_stack((np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)))
+
+
+def _catalog_name(name):
+    if isinstance(name, (bytes, np.bytes_)):
+        return name.decode("utf-8", errors="replace").strip()
+    return str(name).strip()
+
+
+def sky_stars(catalog, archive_path, variable_stars, gcvs=None):
+    """Match archive directory names to catalogue positions and known periods."""
+    with os.scandir(Path(archive_path).expanduser()) as entries:
+        names = {entry.name for entry in entries if not entry.name.startswith(".") and entry.is_dir()}
+
+    stars = {}
+    for index, name in enumerate(catalog.names):
+        name = _catalog_name(name)
+        if name not in names or name in stars:
+            continue
+        row = catalog.cat[index]
+        ra, dec, mag = (float(row[catalog.ra_col]), float(row[catalog.dec_col]),
+                        float(row[catalog.mag_col]))
+        if not all(math.isfinite(value) for value in (ra, dec, mag)):
+            continue
+        stars[name] = {"name": name, "ra": ra, "dec": dec, "mag": mag,
+                       "period_days": None, "period_source": None}
+
+    # Match each variable to the nearest catalogue star, not merely the nearest
+    # archived star, so an unrelated nearby archived star is not assigned its period.
+    gcvs = gcvs if gcvs is not None else GCVS()
+    sources = [
+        ("GCVS", [(star.ra_deg, star.dec_deg, star.period_days, star.name)
+                  for star in gcvs.stars]),
+        ("VariableStars.csv", [(star["ra"], star["dec"], star["period_days"], star["name"])
+                               for star in variable_stars]),
+    ]
+    max_distance = 2 * math.sin(math.radians(0.1) / 2)
+    for source, entries in sources:
+        valid = [(ra, dec, period, name) for ra, dec, period, name in entries
+                 if period is not None and math.isfinite(float(period)) and period > 0]
+        best = {}
+        for start in range(0, len(valid), 10000):
+            batch = valid[start:start + 10000]
+            distances, indices = catalog.tree.query(
+                _vectors(np.array([item[0] for item in batch]),
+                         np.array([item[1] for item in batch])),
+                distance_upper_bound=max_distance,
+            )
+            for entry, distance, index in zip(batch, distances, indices):
+                if not math.isfinite(float(distance)):
+                    continue
+                name = _catalog_name(catalog.names[index])
+                if name in stars and (name not in best or distance < best[name][0]):
+                    best[name] = (float(distance), entry)
+        for name, (_, entry) in best.items():
+            stars[name]["period_days"] = float(entry[2])
+            stars[name]["period_source"] = "{}: {}".format(source, entry[3])
+    return sorted(stars.values(), key=lambda star: star["name"])
+
+
+def _statistics(values):
+    count = len(values)
+    return {
+        "mean": float(np.mean(values)),
+        "error": float(np.std(values, ddof=1) / math.sqrt(count)) if count > 1 else None,
+        "count": count,
+    }
+
+
+def _select_references(query, archived_names):
+    """Choose nearby archived references with at least one coincident frame."""
+    target = query.rawLightCurve()
+    if not len(target):
+        raise ValueError("No target observations are available")
+    target_frames = set(zip(target["jd"], target["station"]))
+    stations = set(target["station"])
+    candidates = query.catalog.queryRaDec(
+        query.target_ra, query.target_dec, radius_deg=10.0,
+        n_brightest=len(query.catalog.names),
+    )[0]
+    candidates = sorted(
+        (star for star in candidates
+         if star[0] != query.target_name and star[0] in archived_names
+         and abs(float(star[3]) - query.target_mag) <= 1.0),
+        key=lambda star: star[4],
+    )
+    references = []
+    for candidate in candidates:
+        observations = query._get_observations(candidate[0], stations)
+        if any((observation["jd"], observation["station"]) in target_frames
+               for observation in observations):
+            references.append(candidate[0])
+            if len(references) == 5:
+                break
+    query.applyReferenceStars(references)
+    return references, target
+
+
+def binned_light_curve(query, period_days, bins=1000, archived_names=None):
+    """Calculate ensemble differential photometry and station statistics per bin."""
+    if archived_names is not None:
+        references, target_observations = _select_references(query, archived_names)
+    else:
+        references = query.selectReferenceStars(min_observations=1, n_references=5)
+        target_observations = query.rawLightCurve() if references else None
+    if not references:
+        raise ValueError("No reference stars with archived observations were found")
+    frame_dict = query._build_frame_dict()
+    jds, magnitudes, stations = [], [], []
+    for jd, station_frames in frame_dict.items():
+        for station, frame in station_frames.items():
+            target = frame.get(query.target_name)
+            if target is None:
+                continue
+            residuals = [frame[name]["residual"] for name in references if name in frame]
+            if not residuals:
+                continue
+            magnitude = target["residual"] - np.mean(residuals)
+            if math.isfinite(float(jd)) and math.isfinite(float(magnitude)):
+                jds.append(float(jd))
+                magnitudes.append(float(magnitude))
+                stations.append(station)
+    if not jds:
+        raise ValueError("No finite differential observations with matching references were found")
+
+    jds = np.asarray(jds)
+    magnitudes = np.asarray(magnitudes)
+    stations = np.asarray(stations)
+    epoch = float(np.min(jds))
+    if period_days is not None:
+        if not math.isfinite(period_days) or period_days <= 0:
+            raise ValueError("Period must be positive and finite")
+        x = ((jds - epoch) / period_days + 0.5) % 1.0 - 0.5
+        indices = np.minimum(((x + 0.5) * bins).astype(int), bins - 1)
+        x_min, x_max = -0.5, 0.5
+    else:
+        x = jds
+        target_jds = target_observations["jd"]
+        target_jds = target_jds[np.isfinite(target_jds)]
+        if not len(target_jds):
+            raise ValueError("No finite target observation dates are available")
+        epoch = float(np.min(target_jds))
+        x_min, x_max = epoch, float(np.max(target_jds))
+        span = x_max - x_min
+        indices = (np.clip(((jds - epoch) / span * bins).astype(int), 0, bins - 1)
+                   if span else np.zeros(len(jds), dtype=int))
+
+    order = np.argsort(indices, kind="stable")
+    indices, x, magnitudes, stations = (array[order] for array in (indices, x, magnitudes, stations))
+    starts = np.r_[0, np.flatnonzero(np.diff(indices)) + 1, len(indices)]
+    result = []
+    for start, end in zip(starts[:-1], starts[1:]):
+        bin_magnitudes = magnitudes[start:end]
+        bin_stations = stations[start:end]
+        stats = _statistics(bin_magnitudes)
+        stats["index"] = int(indices[start])
+        stats["x"] = float(np.mean(x[start:end]))
+        stats["stations"] = [
+            {"station": str(station), **_statistics(bin_magnitudes[bin_stations == station])}
+            for station in np.unique(bin_stations)
+        ]
+        result.append(stats)
+    return {"target": query.target_name, "period_days": period_days, "epoch_jd": epoch,
+            "references": list(references), "bins": result, "bin_count": bins,
+            "x_min": x_min, "x_max": x_max}

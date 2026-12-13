@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarPipeline sky explorer</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #202124; margin: 1.5rem; }
+button, input { font: inherit; padding: .35rem; }
+button { cursor: pointer; }
+canvas { width: 100%; height: 65vh; min-height: 340px; border: 1px solid #aaa; display: block; }
+#sky { cursor: grab; touch-action: none; background: #101725; }
+#sky:active { cursor: grabbing; }
+#curve { cursor: crosshair; }
+#status { white-space: pre-wrap; }
+.error { color: #a00; }
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { padding: .3rem .8rem; border-bottom: 1px solid #ddd; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<p><a href="/">Photometry query</a> | <a href="/sky">Sky map</a></p>
+<h1 id="title">Archived stars</h1>
+<p id="status" role="status">Loading…</p>
+<section id="map-view" hidden>
+  <p>Drag to pan, use the mouse wheel to zoom, and click a star to open its light curve.
+  RA increases to the right; Dec increases upwards. This is a rectangular RA/Dec projection.</p>
+  <label>Find star <input id="find-star" list="star-names" autocomplete="off"></label>
+  <datalist id="star-names"></datalist>
+  <button id="open-star">Open light curve</button>
+  <button id="reset-map">Reset view</button>
+  <canvas id="sky" aria-label="Draggable sky map"></canvas>
+</section>
+<section id="curve-view" hidden>
+  <p id="curve-info"></p>
+  <p>Click a plotted bin to see its contributing stations. Error bars are the standard error
+  of the mean; a single observation has no estimable error bar.</p>
+  <canvas id="curve" aria-label="Binned light curve"></canvas>
+</section>
+<section id="bin-view" hidden>
+  <button id="back">Back to light curve</button>
+  <h2 id="bin-title"></h2>
+  <p>Error bars are standard errors of each station's mean in this bin.</p>
+  <canvas id="station-chart" aria-label="Contributing station means and error bars"></canvas>
+  <table><thead><tr><th>Station</th><th>Mean magnitude</th><th>Standard error</th><th>Observations</th></tr></thead>
+  <tbody id="station-table"></tbody></table>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+let stars = [], curve = null, selectedBin = null, points = [];
+let zoom = 1, panX = 0, panY = 0, drag = null;
+const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
+const fmt = value => value == null ? 'not estimable' : value.toFixed(5);
+async function json(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+function setup(canvas) {
+  const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, rect.width, rect.height];
+}
+function mapTransform(w, h) {
+  const scale = Math.min(w / 360, h / 180) * zoom;
+  return [w / 2 + panX, h / 2 + panY, scale];
+}
+function drawMap() {
+  if ($('map-view').hidden) return;
+  const [ctx, w, h] = setup($('sky')), [cx, cy, scale] = mapTransform(w, h);
+  ctx.fillStyle = '#101725'; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#314154'; ctx.lineWidth = 1;
+  for (let ra = 0; ra <= 360; ra += 30) {
+    let x = cx + (ra - 180) * scale;
+    ctx.beginPath(); ctx.moveTo(x, cy - 90 * scale); ctx.lineTo(x, cy + 90 * scale); ctx.stroke();
+  }
+  for (let dec = -90; dec <= 90; dec += 30) {
+    let y = cy - dec * scale;
+    ctx.beginPath(); ctx.moveTo(cx - 180 * scale, y); ctx.lineTo(cx + 180 * scale, y); ctx.stroke();
+  }
+  for (const star of stars) {
+    const x = cx + (star.ra - 180) * scale, y = cy - star.dec * scale;
+    if (x < -5 || x > w + 5 || y < -5 || y > h + 5) continue;
+    ctx.fillStyle = star.period_days === null ? '#d2ddf0' : '#ffcc66';
+    const radius = Math.max(1.3, Math.min(3.5, (9 - star.mag) / 2));
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = '#fff'; ctx.fillText('RA 0° ← 180° → 360°   |   gold: known period', 12, 20);
+}
+function openStar(name) {
+  if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
+  window.open('/sky?star=' + encodeURIComponent(name), '_blank');
+}
+$('open-star').onclick = () => openStar($('find-star').value);
+$('find-star').addEventListener('input', () => {
+  const term = $('find-star').value.trim().toLowerCase(), list = $('star-names');
+  list.replaceChildren();
+  if (!term) return;
+  for (const star of stars) {
+    if (star.name.toLowerCase().includes(term)) {
+      const option = document.createElement('option'); option.value = star.name; list.append(option);
+      if (list.children.length >= 40) break;
+    }
+  }
+});
+$('reset-map').onclick = () => { zoom = 1; panX = panY = 0; drawMap(); };
+$('sky').addEventListener('pointerdown', e => {
+  drag = {x: e.clientX, y: e.clientY, panX, panY, moved: false};
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+$('sky').addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.hypot(dx, dy) > 3) drag.moved = true;
+  panX = drag.panX + dx; panY = drag.panY + dy; drawMap();
+});
+$('sky').addEventListener('pointerup', e => {
+  if (!drag) return;
+  if (!drag.moved) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const [cx, cy, scale] = mapTransform(rect.width, rect.height);
+    let nearest = null, distance = 8;
+    for (const star of stars) {
+      const d = Math.hypot(cx + (star.ra - 180) * scale - x, cy - star.dec * scale - y);
+      if (d < distance) { nearest = star; distance = d; }
+    }
+    if (nearest) openStar(nearest.name);
+  }
+  drag = null;
+});
+$('sky').addEventListener('pointercancel', () => { drag = null; });
+$('sky').addEventListener('wheel', e => {
+  e.preventDefault();
+  const rect = e.currentTarget.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const oldZoom = zoom;
+  zoom = Math.max(1, Math.min(200, zoom * Math.exp(-e.deltaY * .001)));
+  const factor = zoom / oldZoom;
+  panX = x - rect.width / 2 - (x - rect.width / 2 - panX) * factor;
+  panY = y - rect.height / 2 - (y - rect.height / 2 - panY) * factor;
+  drawMap();
+}, {passive: false});
+
+function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
+  const [ctx, w, h] = setup(canvas), margin = {left: 80, right: 25, top: 25, bottom: 60};
+  ctx.clearRect(0, 0, w, h);
+  const xs = data.map(d => d.x), values = data.flatMap(d => [d.mean - (d.error || 0), d.mean + (d.error || 0)]);
+  let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
+  if (limits) { xmin = limits[0]; xmax = limits[1]; }
+  if (xmin === xmax) { xmin -= .5; xmax += .5; }
+  if (ymin === ymax) { ymin -= .01; ymax += .01; }
+  const pad = (ymax - ymin) * .1; ymin -= pad; ymax += pad;
+  const px = x => margin.left + (x - xmin) / (xmax - xmin) * (w - margin.left - margin.right);
+  // Astronomical magnitude increases downwards.
+  const py = y => margin.top + (y - ymin) / (ymax - ymin) * (h - margin.top - margin.bottom);
+  ctx.strokeStyle = '#333'; ctx.fillStyle = '#333'; ctx.font = '12px system-ui';
+  ctx.strokeRect(margin.left, margin.top, w - margin.left - margin.right, h - margin.top - margin.bottom);
+  for (let i = 0; i <= 4; i++) {
+    const y = ymin + (ymax - ymin) * i / 4;
+    ctx.fillText(y.toFixed(3), 5, py(y) + 4);
+    if (!stationLabels) {
+      const x = xmin + (xmax - xmin) * i / 4;
+      ctx.fillText(x.toFixed(curve && curve.period_days ? 3 : 2), px(x) - 18, h - margin.bottom + 18);
+    }
+  }
+  ctx.fillText(xLabel, w / 2 - 50, h - 10);
+  ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
+  ctx.fillText('Differential magnitude', 0, 0); ctx.restore();
+  ctx.strokeStyle = '#2466a5'; ctx.fillStyle = '#2466a5';
+  const plotted = [];
+  for (const item of data) {
+    const x = px(item.x), y = py(item.mean);
+    if (item.error != null) {
+      const top = py(item.mean - item.error), bottom = py(item.mean + item.error);
+      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom);
+      ctx.moveTo(x - 3, top); ctx.lineTo(x + 3, top);
+      ctx.moveTo(x - 3, bottom); ctx.lineTo(x + 3, bottom); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, 2 * Math.PI); ctx.fill();
+    plotted.push({x, y, item});
+  }
+  return plotted;
+}
+function drawCurve() {
+  if (curve && !$('curve-view').hidden)
+    points = drawPlot($('curve'), curve.bins, curve.period_days ? 'Phase' : 'Julian date',
+                      false, [curve.x_min, curve.x_max]);
+}
+function showBin(bin) {
+  selectedBin = bin; $('curve-view').hidden = true; $('bin-view').hidden = false;
+  $('bin-title').textContent = `Bin ${bin.index + 1}: ${curve.period_days ? 'phase' : 'JD'} ${bin.x.toFixed(5)}; mean ${fmt(bin.mean)} ± ${fmt(bin.error)} (${bin.count} observations)`;
+  const body = $('station-table'); body.replaceChildren();
+  bin.stations.forEach(station => {
+    const row = body.insertRow();
+    [station.station, fmt(station.mean), fmt(station.error), String(station.count)].forEach(value => {
+      row.insertCell().textContent = value;
+    });
+  });
+  drawStationChart();
+}
+function drawStationChart() {
+  if (!selectedBin || $('bin-view').hidden) return;
+  drawPlot($('station-chart'), selectedBin.stations.map((station, x) => ({...station, x})), 'Stations (see table)', true);
+}
+$('curve').addEventListener('click', e => {
+  const rect = e.currentTarget.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+  let nearest = null, distance = 12;
+  for (const point of points) {
+    const d = Math.hypot(point.x - x, point.y - y);
+    if (d < distance) { nearest = point.item; distance = d; }
+  }
+  if (nearest) showBin(nearest);
+});
+$('back').onclick = () => { $('bin-view').hidden = true; $('curve-view').hidden = false; drawCurve(); };
+window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); });
+
+async function start() {
+  const name = new URLSearchParams(location.search).get('star');
+  if (name) {
+    $('title').textContent = name;
+    status('Selecting references and calculating the light curve…');
+    const job = await json('/api/sky/query', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})
+    });
+    for (;;) {
+      const result = await json('/api/jobs/' + encodeURIComponent(job.id));
+      if (result.status === 'failed') throw new Error(result.error);
+      if (result.status === 'complete') {
+        curve = result.curve;
+        $('curve-info').textContent = (curve.period_days
+          ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
+          : 'No known period; unfolded across the full observation range') +
+          ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}`;
+        $('curve-view').hidden = false; status(''); drawCurve(); return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+  const result = await json('/api/sky/stars'); stars = result.stars;
+  $('map-view').hidden = false; status(`${stars.length} archived stars matched to the catalogue.`); drawMap();
+}
+start().catch(error => status(error.message || String(error), true));
+</script>
+</body>
+</html>
