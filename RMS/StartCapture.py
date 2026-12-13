@@ -231,7 +231,7 @@ def breakHandler(signum, frame):
     # Set the flag to stop capturing video
     STOP_CAPTURE = True
 
-    log.info("SIGINT received. Setting STOP_CAPTURE to True")
+    log.info("SIGINT received. Se0tting STOP_CAPTURE to True")
 
 # Save the original event for the Ctrl+C
 ORIGINAL_BREAK_HANDLE = signal.getsignal(signal.SIGINT)
@@ -2190,6 +2190,7 @@ if __name__ == "__main__":
             upload_manager.start()
 
         if frameRequestsUploadEnabled(config):
+            log.info("Checking if the active platepar should be uploaded to the server")
             try:
                 uploadActivePlatepar(config, force=False)
 
