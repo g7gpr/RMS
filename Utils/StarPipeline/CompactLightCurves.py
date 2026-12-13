@@ -241,8 +241,7 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
     except ImportError:
         pass
 
-    for i, star_dir in enumerate(star_dirs):
-        print(f"Compacting {star_dir.name} ({i + 1}/{len(star_dirs)})")
+    for star_dir in star_dirs:
         station_dirs = sorted(
             path
             for path in star_dir.iterdir()
