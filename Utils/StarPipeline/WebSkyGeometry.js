@@ -56,5 +56,11 @@ const SkyGeometry = (() => {
     }
     return points;
   }
-  return {vector, camera, project, ray, pan, zoom, arc, dot};
+  function shortenSegment(a, b, startTrim, endTrim = startTrim) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+    if (length <= startTrim + endTrim) return null;
+    return [[a[0] + dx * startTrim / length, a[1] + dy * startTrim / length],
+            [b[0] - dx * endTrim / length, b[1] - dy * endTrim / length]];
+  }
+  return {vector, camera, project, ray, pan, zoom, arc, dot, shortenSegment};
 })();

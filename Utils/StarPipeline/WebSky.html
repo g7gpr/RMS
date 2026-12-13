@@ -90,14 +90,29 @@ function prepareSegments(segments) {
   return segments.map(([ra1, dec1, ra2, dec2]) =>
     SkyGeometry.arc(SkyGeometry.vector(ra1, dec1), SkyGeometry.vector(ra2, dec2)));
 }
-function drawSegments(ctx, segments, w, h) {
+function drawSegments(ctx, segments, w, h, shorten = false) {
   ctx.beginPath();
   for (const segment of segments) {
+    // A great-circle arc projects to a straight line. Trim only its original
+    // endpoints, never the subdivision points used for horizon clipping.
+    if (shorten) {
+      const projected = segment.map(vector => SkyGeometry.project(vector, camera, w, h));
+      const first = projected.findIndex(point => point !== null);
+      let last = projected.length - 1;
+      while (last >= 0 && projected[last] === null) last--;
+      if (first < 0 || first === last) continue;
+      const trimmed = SkyGeometry.shortenSegment(projected[first], projected[last],
+        first === 0 ? 5 : 0, last === segment.length - 1 ? 5 : 0);
+      if (trimmed) {
+        ctx.moveTo(...trimmed[0]); ctx.lineTo(...trimmed[1]);
+      }
+      continue;
+    }
     let previous = null;
     for (const vector of segment) {
       const current = SkyGeometry.project(vector, camera, w, h);
       if (current && previous) {
-        ctx.moveTo(previous[0], previous[1]); ctx.lineTo(current[0], current[1]);
+        ctx.moveTo(...previous); ctx.lineTo(...current);
       }
       previous = current;
     }
@@ -110,7 +125,7 @@ function drawMap() {
   ctx.fillStyle = '#101725'; ctx.fillRect(0, 0, w, h);
   ctx.lineWidth = 1;
   ctx.strokeStyle = '#526171'; ctx.setLineDash([3, 5]); drawSegments(ctx, skyBoundaries, w, h);
-  ctx.strokeStyle = '#5c91c5'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h);
+  ctx.strokeStyle = '#5c91c5'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h, true);
   visibleStars = [];
   for (const star of stars) {
     const projected = SkyGeometry.project(star.vector, camera, w, h);
