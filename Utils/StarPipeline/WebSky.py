@@ -1,13 +1,36 @@
 """Sky index and station-resolved light-curve bins for the web application."""
 
+import csv
 import math
 import os
 from pathlib import Path
 
 import numpy as np
 
+from RMS.Formats.StarCatalogQueries import loadConstellationBoundaries
 from Utils.StarPipeline.GCVS import GCVS
 from Utils.StarPipeline.Query import Query
+
+
+_SHARE = Path(__file__).resolve().parents[2] / "share"
+
+
+def constellation_lines(lines_path=None, boundaries_path=None):
+    """Load constellation segments in degrees from the shared RMS catalogues."""
+    lines_path = lines_path or _SHARE / "constellation_lines.csv"
+    boundaries_path = boundaries_path or _SHARE / "constellation_boundaries_J2000.dat"
+    with open(lines_path, encoding="utf-8", newline="") as file:
+        lines = [[float(value) for value in row] for row in csv.reader(file) if row]
+    if any(len(line) != 4 or not all(math.isfinite(value) for value in line) for line in lines):
+        raise ValueError("Invalid constellation line catalogue")
+    boundaries = loadConstellationBoundaries(None, path=str(boundaries_path))
+    segments = []
+    for data in boundaries.values():
+        points = list(zip(data["ra_deg"], data["dec_deg"]))
+        segments.extend([list(a + b) for a, b in zip(points, points[1:])])
+    if not all(math.isfinite(value) for segment in segments for value in segment):
+        raise ValueError("Invalid constellation boundary catalogue")
+    return {"lines": lines, "boundaries": segments}
 
 
 def _vectors(ra, dec):

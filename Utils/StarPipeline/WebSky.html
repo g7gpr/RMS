@@ -25,7 +25,8 @@ th:first-child, td:first-child { text-align: left; }
 <p id="status" role="status">Loading…</p>
 <section id="map-view" hidden>
   <p>Drag to pan, use the mouse wheel to zoom, and click a star to open its light curve.
-  RA increases to the right; Dec increases upwards. This is a rectangular RA/Dec projection.</p>
+  The view looks outward from inside the celestial sphere. Gold stars have known periods;
+  solid blue lines mark constellation figures and dotted lines mark their boundaries.</p>
   <label>Find star <input id="find-star" list="star-names" autocomplete="off"></label>
   <datalist id="star-names"></datalist>
   <button id="open-star">Open light curve</button>
@@ -46,10 +47,11 @@ th:first-child, td:first-child { text-align: left; }
   <table><thead><tr><th>Station</th><th>Mean magnitude</th><th>Standard error</th><th>Observations</th></tr></thead>
   <tbody id="station-table"></tbody></table>
 </section>
+<script src="/sky-geometry.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let stars = [], curve = null, selectedBin = null, points = [];
-let zoom = 1, panX = 0, panY = 0, drag = null;
+let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
 const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
 const fmt = value => value == null ? 'not estimable' : value.toFixed(5);
 async function json(url, options) {
@@ -64,31 +66,43 @@ function setup(canvas) {
   const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return [ctx, rect.width, rect.height];
 }
-function mapTransform(w, h) {
-  const scale = Math.min(w / 360, h / 180) * zoom;
-  return [w / 2 + panX, h / 2 + panY, scale];
+function prepareSegments(segments) {
+  return segments.map(([ra1, dec1, ra2, dec2]) =>
+    SkyGeometry.arc(SkyGeometry.vector(ra1, dec1), SkyGeometry.vector(ra2, dec2)));
+}
+function drawSegments(ctx, segments, w, h) {
+  ctx.beginPath();
+  for (const segment of segments) {
+    let previous = null;
+    for (const vector of segment) {
+      const current = SkyGeometry.project(vector, camera, w, h);
+      if (current && previous) {
+        ctx.moveTo(previous[0], previous[1]); ctx.lineTo(current[0], current[1]);
+      }
+      previous = current;
+    }
+  }
+  ctx.stroke();
 }
 function drawMap() {
   if ($('map-view').hidden) return;
-  const [ctx, w, h] = setup($('sky')), [cx, cy, scale] = mapTransform(w, h);
+  const [ctx, w, h] = setup($('sky'));
   ctx.fillStyle = '#101725'; ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = '#314154'; ctx.lineWidth = 1;
-  for (let ra = 0; ra <= 360; ra += 30) {
-    let x = cx + (ra - 180) * scale;
-    ctx.beginPath(); ctx.moveTo(x, cy - 90 * scale); ctx.lineTo(x, cy + 90 * scale); ctx.stroke();
-  }
-  for (let dec = -90; dec <= 90; dec += 30) {
-    let y = cy - dec * scale;
-    ctx.beginPath(); ctx.moveTo(cx - 180 * scale, y); ctx.lineTo(cx + 180 * scale, y); ctx.stroke();
-  }
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#526171'; ctx.setLineDash([3, 5]); drawSegments(ctx, skyBoundaries, w, h);
+  ctx.strokeStyle = '#5c91c5'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h);
+  visibleStars = [];
   for (const star of stars) {
-    const x = cx + (star.ra - 180) * scale, y = cy - star.dec * scale;
+    const projected = SkyGeometry.project(star.vector, camera, w, h);
+    if (!projected) continue;
+    const [x, y] = projected;
     if (x < -5 || x > w + 5 || y < -5 || y > h + 5) continue;
+    visibleStars.push({star, x, y});
     ctx.fillStyle = star.period_days === null ? '#d2ddf0' : '#ffcc66';
     const radius = Math.max(1.3, Math.min(3.5, (9 - star.mag) / 2));
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
   }
-  ctx.fillStyle = '#fff'; ctx.fillText('RA 0° ← 180° → 360°   |   gold: known period', 12, 20);
+  ctx.fillStyle = '#fff'; ctx.fillText(`Diagonal field of view: ${camera.fov.toFixed(1)}°`, 12, 20);
 }
 function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
@@ -106,27 +120,29 @@ $('find-star').addEventListener('input', () => {
     }
   }
 });
-$('reset-map').onclick = () => { zoom = 1; panX = panY = 0; drawMap(); };
+$('reset-map').onclick = () => { camera = SkyGeometry.camera(); drawMap(); };
 $('sky').addEventListener('pointerdown', e => {
-  drag = {x: e.clientX, y: e.clientY, panX, panY, moved: false};
+  drag = {x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false};
   e.currentTarget.setPointerCapture(e.pointerId);
 });
 $('sky').addEventListener('pointermove', e => {
   if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.hypot(dx, dy) > 3) drag.moved = true;
-  panX = drag.panX + dx; panY = drag.panY + dy; drawMap();
+  if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true;
+  if (!drag.moved) return;
+  const rect = e.currentTarget.getBoundingClientRect();
+  SkyGeometry.pan(camera, drag.x - rect.left, drag.y - rect.top,
+                  e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+  drag.x = e.clientX; drag.y = e.clientY; drawMap();
 });
 $('sky').addEventListener('pointerup', e => {
   if (!drag) return;
   if (!drag.moved) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    const [cx, cy, scale] = mapTransform(rect.width, rect.height);
     let nearest = null, distance = 8;
-    for (const star of stars) {
-      const d = Math.hypot(cx + (star.ra - 180) * scale - x, cy - star.dec * scale - y);
-      if (d < distance) { nearest = star; distance = d; }
+    for (const point of visibleStars) {
+      const d = Math.hypot(point.x - x, point.y - y);
+      if (d < distance) { nearest = point.star; distance = d; }
     }
     if (nearest) openStar(nearest.name);
   }
@@ -136,12 +152,8 @@ $('sky').addEventListener('pointercancel', () => { drag = null; });
 $('sky').addEventListener('wheel', e => {
   e.preventDefault();
   const rect = e.currentTarget.getBoundingClientRect();
-  const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  const oldZoom = zoom;
-  zoom = Math.max(1, Math.min(200, zoom * Math.exp(-e.deltaY * .001)));
-  const factor = zoom / oldZoom;
-  panX = x - rect.width / 2 - (x - rect.width / 2 - panX) * factor;
-  panY = y - rect.height / 2 - (y - rect.height / 2 - panY) * factor;
+  SkyGeometry.zoom(camera, Math.exp(e.deltaY * .001), e.clientX - rect.left,
+                   e.clientY - rect.top, rect.width, rect.height);
   drawMap();
 }, {passive: false});
 
@@ -236,7 +248,12 @@ async function start() {
     status(result.warning ? `Showing a previous curve: ${result.warning}` : '', !!result.warning);
     drawCurve(); return;
   }
-  const result = await json('/api/sky/stars'); stars = result.stars;
+  const [result, constellations] = await Promise.all([
+    json('/api/sky/stars'), json('/api/sky/constellations')
+  ]);
+  stars = result.stars.map(star => ({...star, vector: SkyGeometry.vector(star.ra, star.dec)}));
+  skyLines = prepareSegments(constellations.lines);
+  skyBoundaries = prepareSegments(constellations.boundaries);
   $('map-view').hidden = false; status(`${stars.length} archived stars matched to the catalogue.`); drawMap();
 }
 start().catch(error => status(error.message || String(error), true));

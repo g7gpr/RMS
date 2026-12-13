@@ -45,11 +45,13 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
+from Utils.StarPipeline.WebSky import constellation_lines
 from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, read_curve, read_index
 
 
 _PLOT_LOCK = threading.Lock()
 _WEB_SKY_HTML = Path(__file__).with_name("WebSky.html")
+_WEB_SKY_GEOMETRY = Path(__file__).with_name("WebSkyGeometry.js")
 _VARIABLE_STARS_CSV = (
     Path(__file__).resolve().parents[2]
     / "share"
@@ -560,6 +562,8 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
     variable_stars, skipped_variable_stars = _load_variable_stars()
     jobs = {}
     jobs_lock = threading.Lock()
+    constellations = None
+    constellation_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def _authorized(self):
@@ -624,9 +628,29 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
             return data
 
         def do_GET(self):
+            nonlocal constellations
             if not self._require_authentication():
                 return
             parsed_path = urlparse(self.path)
+
+            if parsed_path.path == "/sky-geometry.js":
+                body = _WEB_SKY_GEOMETRY.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed_path.path == "/api/sky/constellations":
+                try:
+                    with constellation_lock:
+                        if constellations is None:
+                            constellations = constellation_lines()
+                    self._send_json(200, constellations)
+                except (OSError, ValueError) as error:
+                    self._send_json(500, {"error": "Constellation data unavailable: {}".format(error)})
+                return
 
             if parsed_path.path == "/sky":
                 body = _WEB_SKY_HTML.read_bytes()
