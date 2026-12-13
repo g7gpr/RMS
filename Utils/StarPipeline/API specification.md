@@ -485,8 +485,8 @@ otherwise it generates the phase-folded query layout using phase bins.
 
 The sky explorer (`/sky`) displays archive star directories that match the
 loaded star catalogue in a perspective view from inside the celestial sphere.
-Drag continuously around the sky and use the mouse wheel to zoom; the maximum
-diagonal field of view is 90 degrees. Constellation figures and J2000
+Drag continuously around the sky and use the mouse wheel or a two-finger pinch
+to zoom; the maximum diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Choosing a star in the
 map controls search centers it at a 5-degree diagonal field of view; clicking
 the star on the map opens its light curve in the same tab. The worker refreshes the sky index, so newly

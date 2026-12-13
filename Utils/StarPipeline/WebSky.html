@@ -75,6 +75,7 @@ const $ = id => document.getElementById(id);
 if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
 let stars = [], curve = null, selectedBin = null, points = [];
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
+const skyPointers = new Map();
 let pointerPosition = null;
 const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
 const fmt = value => value == null ? 'not estimable' : value.toFixed(5);
@@ -199,12 +200,35 @@ $('find-star').addEventListener('input', () => {
 });
 $('reset-map').onclick = () => { camera = SkyGeometry.camera(); drawMap(); };
 $('sky').addEventListener('pointerdown', e => {
-  drag = {x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false};
+  skyPointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (skyPointers.size === 1) {
+    drag = {x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, moved: false};
+  } else {
+    drag.moved = true;
+  }
   e.currentTarget.setPointerCapture(e.pointerId);
 });
 $('sky').addEventListener('pointermove', e => {
   pointerPosition = {x: e.clientX, y: e.clientY};
-  if (!drag) { updateCoordinates(); return; }
+  if (!skyPointers.has(e.pointerId)) { updateCoordinates(); return; }
+  if (skyPointers.size > 1) {
+    const before = Array.from(skyPointers.values()).slice(0, 2);
+    skyPointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    const after = Array.from(skyPointers.values()).slice(0, 2);
+    const midpoint = pair => ({x: (pair[0].x + pair[1].x) / 2, y: (pair[0].y + pair[1].y) / 2});
+    const distance = pair => Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
+    const oldCenter = midpoint(before), newCenter = midpoint(after);
+    const oldDistance = distance(before), newDistance = distance(after);
+    const rect = e.currentTarget.getBoundingClientRect();
+    SkyGeometry.pan(camera, oldCenter.x - rect.left, oldCenter.y - rect.top,
+                    newCenter.x - rect.left, newCenter.y - rect.top, rect.width, rect.height);
+    if (oldDistance > 0 && newDistance > 0) {
+      SkyGeometry.zoom(camera, oldDistance / newDistance, newCenter.x - rect.left,
+                       newCenter.y - rect.top, rect.width, rect.height);
+    }
+    drawMap(); return;
+  }
+  skyPointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
   if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true;
   if (!drag.moved) { updateCoordinates(); return; }
   const rect = e.currentTarget.getBoundingClientRect();
@@ -212,9 +236,9 @@ $('sky').addEventListener('pointermove', e => {
                   e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
   drag.x = e.clientX; drag.y = e.clientY; drawMap();
 });
-$('sky').addEventListener('pointerup', e => {
-  if (!drag) return;
-  if (!drag.moved) {
+function endSkyPointer(e, cancelled = false) {
+  if (!skyPointers.has(e.pointerId)) return;
+  if (!cancelled && skyPointers.size === 1 && !drag.moved) {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
     let nearest = null, distance = 8;
@@ -224,9 +248,17 @@ $('sky').addEventListener('pointerup', e => {
     }
     if (nearest) openStar(nearest.name);
   }
-  drag = null;
-});
-$('sky').addEventListener('pointercancel', () => { drag = null; });
+  skyPointers.delete(e.pointerId);
+  if (skyPointers.size === 1) {
+    const remaining = skyPointers.values().next().value;
+    drag = {x: remaining.x, y: remaining.y, startX: remaining.x, startY: remaining.y, moved: true};
+  } else if (skyPointers.size === 0) {
+    drag = null;
+  }
+}
+$('sky').addEventListener('pointerup', e => endSkyPointer(e));
+$('sky').addEventListener('pointercancel', e => endSkyPointer(e, true));
+$('sky').addEventListener('lostpointercapture', e => endSkyPointer(e, true));
 $('sky').addEventListener('pointerleave', () => {
   pointerPosition = null;
   updateCoordinates();
