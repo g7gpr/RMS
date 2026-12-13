@@ -13,6 +13,13 @@ const SkyGeometry = (() => {
   function camera() {
     return {forward: [-1, 0, 0], right: [0, -1, 0], up: [0, 0, 1], fov: 90};
   }
+  function center(cam, ra, dec, fov) {
+    const alpha = ra * radians, delta = dec * radians;
+    cam.forward = vector(ra, dec);
+    cam.right = [-Math.sin(alpha), Math.cos(alpha), 0];
+    cam.up = [-Math.sin(delta) * Math.cos(alpha), -Math.sin(delta) * Math.sin(alpha), Math.cos(delta)];
+    cam.fov = fov;
+  }
   function focal(cam, width, height) {
     return Math.hypot(width, height) / (2 * Math.tan(cam.fov * radians / 2));
   }
@@ -62,5 +69,5 @@ const SkyGeometry = (() => {
     return [[a[0] + dx * startTrim / length, a[1] + dy * startTrim / length],
             [b[0] - dx * endTrim / length, b[1] - dy * endTrim / length]];
   }
-  return {vector, camera, project, ray, pan, zoom, arc, dot, shortenSegment};
+  return {vector, camera, center, project, ray, pan, zoom, arc, dot, shortenSegment};
 })();

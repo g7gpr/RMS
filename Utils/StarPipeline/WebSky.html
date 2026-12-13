@@ -47,7 +47,7 @@ th:first-child, td:first-child { text-align: left; }
   <div id="map-controls" hidden>
     <label>Find star <input id="find-star" list="star-names" autocomplete="off"></label>
     <datalist id="star-names"></datalist>
-    <button id="open-star" type="button">Open light curve</button>
+    <button id="find-star-button" type="button">Find star</button>
     <button id="reset-map" type="button">Reset view</button>
     <a href="/">Photometry query</a>
   </div>
@@ -142,7 +142,27 @@ function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
   window.open('/sky?star=' + encodeURIComponent(name), '_blank');
 }
-$('open-star').onclick = () => openStar($('find-star').value);
+function centerSearchedStar(reportError = true) {
+  const star = stars.find(item => item.name === $('find-star').value);
+  if (!star) {
+    if (reportError) status('Choose an archived star from the list.', true);
+    return false;
+  }
+  SkyGeometry.center(camera, star.ra, star.dec, 5);
+  $('map-controls').hidden = true;
+  $('map-menu-button').setAttribute('aria-expanded', 'false');
+  status('');
+  drawMap();
+  return true;
+}
+$('find-star-button').onclick = () => centerSearchedStar();
+$('find-star').addEventListener('change', () => centerSearchedStar(false));
+$('find-star').addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    centerSearchedStar();
+  }
+});
 $('map-menu-button').onclick = () => {
   const controls = $('map-controls');
   controls.hidden = !controls.hidden;
