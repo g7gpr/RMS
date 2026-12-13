@@ -149,6 +149,7 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None, candi
     if archived_names is not None:
         references, target_observations, checked = _select_references(query, archived_names, candidates)
     else:
+        print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references = query.selectReferenceStars(min_observations=1, n_references=5)
         target_observations = query.rawLightCurve() if references else None
     if not references:
