@@ -11,6 +11,19 @@ button { cursor: pointer; }
 canvas { width: 100%; height: 65vh; min-height: 340px; border: 1px solid #aaa; display: block; }
 #sky { cursor: grab; touch-action: none; background: #101725; }
 #sky:active { cursor: grabbing; }
+body.map-page { margin: 0; overflow: hidden; background: #101725; }
+.map-page #page-nav, .map-page #title { display: none; }
+.map-page #map-view:not([hidden]) { position: fixed; inset: 0; }
+.map-page #sky { width: 100%; height: 100%; min-height: 0; border: 0; }
+.map-page #status:not(:empty) { position: fixed; z-index: 3; top: .5rem; left: .5rem;
+  margin: 0; padding: .5rem; color: white; background: #202b3d; }
+.map-page #status.error { background: #8a1717; }
+#map-menu-button { position: fixed; top: .5rem; right: .5rem; z-index: 2;
+  padding: .5rem; color: white; background: #202b3d; border: 1px solid #8490a2; border-radius: 4px; }
+#map-menu-button svg { display: block; }
+#map-controls { position: fixed; top: 3.5rem; right: .5rem; z-index: 2;
+  padding: .75rem; background: #f5f5f5; border-radius: 4px; }
+#map-controls label, #map-controls button, #map-controls a { display: block; margin: .4rem 0; }
 #curve { cursor: crosshair; }
 #status { white-space: pre-wrap; }
 .error { color: #a00; }
@@ -20,18 +33,24 @@ th:first-child, td:first-child { text-align: left; }
 </style>
 </head>
 <body>
-<p><a href="/">Photometry query</a> | <a href="/sky">Sky map</a></p>
+<p id="page-nav"><a href="/">Photometry query</a> | <a href="/sky">Sky map</a></p>
 <h1 id="title">Archived stars</h1>
 <p id="status" role="status">Loading…</p>
 <section id="map-view" hidden>
-  <p>Drag to pan, use the mouse wheel to zoom, and click a star to open its light curve.
-  The view looks outward from inside the celestial sphere. Gold stars have known periods;
-  solid blue lines mark constellation figures and dotted lines mark their boundaries.</p>
-  <label>Find star <input id="find-star" list="star-names" autocomplete="off"></label>
-  <datalist id="star-names"></datalist>
-  <button id="open-star">Open light curve</button>
-  <button id="reset-map">Reset view</button>
   <canvas id="sky" aria-label="Draggable sky map"></canvas>
+  <button id="map-menu-button" type="button" aria-label="Sky map controls" aria-expanded="false"
+          aria-controls="map-controls">
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <path d="M2 5h16M2 10h16M2 15h16" stroke="currentColor" stroke-width="2"/>
+    </svg>
+  </button>
+  <div id="map-controls" hidden>
+    <label>Find star <input id="find-star" list="star-names" autocomplete="off"></label>
+    <datalist id="star-names"></datalist>
+    <button id="open-star" type="button">Open light curve</button>
+    <button id="reset-map" type="button">Reset view</button>
+    <a href="/">Photometry query</a>
+  </div>
 </section>
 <section id="curve-view" hidden>
   <p id="curve-info"></p>
@@ -50,6 +69,7 @@ th:first-child, td:first-child { text-align: left; }
 <script src="/sky-geometry.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
 let stars = [], curve = null, selectedBin = null, points = [];
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
 const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
@@ -102,13 +122,17 @@ function drawMap() {
     const radius = Math.max(1.3, Math.min(3.5, (9 - star.mag) / 2));
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
   }
-  ctx.fillStyle = '#fff'; ctx.fillText(`Diagonal field of view: ${camera.fov.toFixed(1)}°`, 12, 20);
 }
 function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
   window.open('/sky?star=' + encodeURIComponent(name), '_blank');
 }
 $('open-star').onclick = () => openStar($('find-star').value);
+$('map-menu-button').onclick = () => {
+  const controls = $('map-controls');
+  controls.hidden = !controls.hidden;
+  $('map-menu-button').setAttribute('aria-expanded', String(!controls.hidden));
+};
 $('find-star').addEventListener('input', () => {
   const term = $('find-star').value.trim().toLowerCase(), list = $('star-names');
   list.replaceChildren();
@@ -254,7 +278,7 @@ async function start() {
   stars = result.stars.map(star => ({...star, vector: SkyGeometry.vector(star.ra, star.dec)}));
   skyLines = prepareSegments(constellations.lines);
   skyBoundaries = prepareSegments(constellations.boundaries);
-  $('map-view').hidden = false; status(`${stars.length} archived stars matched to the catalogue.`); drawMap();
+  $('map-view').hidden = false; status(''); drawMap();
 }
 start().catch(error => status(error.message || String(error), true));
 </script>

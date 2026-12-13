@@ -484,7 +484,7 @@ loaded star catalogue in a perspective view from inside the celestial sphere.
 Drag continuously around the sky and use the mouse wheel to zoom; the maximum
 diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Select a star (or use
-the name search) to open its
+the name search in the map controls menu) to open its
 light curve in a new window. The worker refreshes the sky index, so newly
 archived stars appear without restarting the web server. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
