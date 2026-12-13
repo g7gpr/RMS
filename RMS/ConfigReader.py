@@ -618,6 +618,8 @@ class Config:
 
         # Name of the platepar file on the server
         self.platepar_remote_name = 'platepar_latest.cal'
+        # Local directory containing the last successfully uploaded platepar
+        self.last_uploaded_platepar = 'LastUploadedPlatepar'
         self.remote_platepar_dir = 'platepars'
 
         # Model of a platepar fitted from scratch by AutoPlatepar, of a new platepar in SkyFit2 and of its default
@@ -1888,6 +1890,9 @@ def parseCalibration(config, parser):
 
     if parser.has_option(section, "platepar_remote_name"):
         config.platepar_remote_name = parser.get(section, "platepar_remote_name")
+
+    if parser.has_option(section, "last_uploaded_platepar"):
+        config.last_uploaded_platepar = parser.get(section, "last_uploaded_platepar")
 
     if parser.has_option(section, "remote_platepar_dir"):
         config.remote_platepar_dir = parser.get(section, "remote_platepar_dir")
