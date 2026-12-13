@@ -128,12 +128,16 @@ def _select_references(query, archived_names, candidates=None):
         raise ValueError("No target observations are available")
     target_frames = set(zip(target["jd"], target["station"]))
     stations = set(target["station"])
+
+    print(f"{time.time()} Starting _reference_candidates for {archived_names}")
     if candidates is None:
         candidates = _reference_candidates(query, archived_names)
     references = []
     checked = []
+    print(f"{time.time()} Starting to iterate of over {candidates}")
     for candidate in candidates:
         checked.append(candidate[0])
+        print(f"{time.time()} Checking candidate {candidate[0]} for {query.target_name}")
         observations = query._get_observations(candidate[0], stations)
         if any((observation["jd"], observation["station"]) in target_frames
                for observation in observations):
