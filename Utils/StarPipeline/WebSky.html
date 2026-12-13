@@ -222,23 +222,19 @@ async function start() {
   const name = new URLSearchParams(location.search).get('star');
   if (name) {
     $('title').textContent = name;
-    status('Selecting references and calculating the light curve…');
-    const job = await json('/api/sky/query', {
+    status('Loading prebuilt light curve…');
+    const result = await json('/api/sky/query', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})
     });
-    for (;;) {
-      const result = await json('/api/jobs/' + encodeURIComponent(job.id));
-      if (result.status === 'failed') throw new Error(result.error);
-      if (result.status === 'complete') {
-        curve = result.curve;
-        $('curve-info').textContent = (curve.period_days
-          ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
-          : 'No known period; unfolded across the full observation range') +
-          ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}`;
-        $('curve-view').hidden = false; status(''); drawCurve(); return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
+    curve = result.curve;
+    $('curve-info').textContent = (curve.period_days
+      ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
+      : 'No known period; unfolded across the full observation range') +
+      ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}` +
+      (result.built_at ? ` | Built ${new Date(result.built_at * 1000).toISOString()}` : '');
+    $('curve-view').hidden = false;
+    status(result.warning ? `Showing a previous curve: ${result.warning}` : '', !!result.warning);
+    drawCurve(); return;
   }
   const result = await json('/api/sky/stars'); stars = result.stars;
   $('map-view').hidden = false; status(`${stars.length} archived stars matched to the catalogue.`); drawMap();

@@ -81,6 +81,20 @@ def _statistics(values):
     }
 
 
+def _reference_candidates(query, archived_names):
+    """Return all eligible archived comparison candidates, nearest first."""
+    candidates = query.catalog.queryRaDec(
+        query.target_ra, query.target_dec, radius_deg=10.0,
+        n_brightest=len(query.catalog.names),
+    )[0]
+    return sorted(
+        (star for star in candidates
+         if star[0] != query.target_name and star[0] in archived_names
+         and abs(float(star[3]) - query.target_mag) <= 1.0),
+        key=lambda star: star[4],
+    )
+
+
 def _select_references(query, archived_names):
     """Choose nearby archived references with at least one coincident frame."""
     target = query.rawLightCurve()
@@ -88,16 +102,7 @@ def _select_references(query, archived_names):
         raise ValueError("No target observations are available")
     target_frames = set(zip(target["jd"], target["station"]))
     stations = set(target["station"])
-    candidates = query.catalog.queryRaDec(
-        query.target_ra, query.target_dec, radius_deg=10.0,
-        n_brightest=len(query.catalog.names),
-    )[0]
-    candidates = sorted(
-        (star for star in candidates
-         if star[0] != query.target_name and star[0] in archived_names
-         and abs(float(star[3]) - query.target_mag) <= 1.0),
-        key=lambda star: star[4],
-    )
+    candidates = _reference_candidates(query, archived_names)
     references = []
     for candidate in candidates:
         observations = query._get_observations(candidate[0], stations)

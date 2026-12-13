@@ -45,7 +45,7 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
-from Utils.StarPipeline.WebSky import binned_light_curve, sky_stars
+from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, read_curve, read_index
 
 
 _PLOT_LOCK = threading.Lock()
@@ -539,7 +539,7 @@ def _reference_options(query, catalog):
     return [by_name[name] for name in names if name in by_name]
 
 
-def create_handler(catalog, archive_path, output_dir, username, password):
+def create_handler(catalog, archive_path, output_dir, username, password, sky_cache_dir=DEFAULT_CACHE_DIR):
     """Create an authenticated handler bound to a catalogue and archive config.
 
     Arguments:
@@ -549,6 +549,9 @@ def create_handler(catalog, archive_path, output_dir, username, password):
         username: [str] Required HTTP Basic username.
         password: [str] Required HTTP Basic password.
 
+    Keyword arguments:
+        sky_cache_dir: [str or Path] Directory populated by the sky worker.
+
     Return:
         [type] A ``BaseHTTPRequestHandler`` subclass for the configured app.
     """
@@ -557,15 +560,6 @@ def create_handler(catalog, archive_path, output_dir, username, password):
     variable_stars, skipped_variable_stars = _load_variable_stars()
     jobs = {}
     jobs_lock = threading.Lock()
-    sky_index = {}
-    sky_lock = threading.Lock()
-
-    def get_sky_index():
-        with sky_lock:
-            if not sky_index:
-                sky_index.update({star["name"]: star for star in
-                                  sky_stars(catalog, archive_path, variable_stars)})
-            return sky_index
 
     class Handler(BaseHTTPRequestHandler):
         def _authorized(self):
@@ -646,9 +640,9 @@ def create_handler(catalog, archive_path, output_dir, username, password):
 
             if parsed_path.path == "/api/sky/stars":
                 try:
-                    self._send_json(200, {"stars": list(get_sky_index().values())})
-                except (OSError, ValueError) as error:
-                    self._send_json(500, {"error": str(error)})
+                    self._send_json(200, {"stars": read_index(sky_cache_dir, archive_path)["stars"]})
+                except (OSError, ValueError, KeyError) as error:
+                    self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
                 return
 
             if parsed_path.path.startswith("/profiles/") and parsed_path.path.endswith(".json"):
@@ -774,31 +768,33 @@ def create_handler(catalog, archive_path, output_dir, username, password):
                 data = self._read_json()
                 if parsed_path.path == "/api/sky/query":
                     name = data.get("name")
-                    if not isinstance(name, str) or name not in get_sky_index():
+                    try:
+                        index = read_index(sky_cache_dir, archive_path)
+                    except (OSError, ValueError, KeyError) as error:
+                        self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
+                        return
+                    star = next((star for star in index["stars"] if star["name"] == name), None)
+                    if not isinstance(name, str) or star is None:
                         raise ValueError("Star is not in the sky index")
-                    star = dict(get_sky_index()[name])
-                    job_id = uuid.uuid4().hex
-                    with jobs_lock:
-                        jobs[job_id] = {"id": job_id, "status": "queued", "error": None}
-
-                    def run_sky_query():
-                        with jobs_lock:
-                            jobs[job_id]["status"] = "running"
-                        try:
-                            query = Query(star["ra"], star["dec"], catalog=catalog,
-                                          archive_path=archive_path, target_name=star["name"])
-                            curve = binned_light_curve(query, star["period_days"],
-                                                       bins=100 if star["period_days"] else 1000,
-                                                       archived_names=get_sky_index())
-                            curve["period_source"] = star["period_source"]
-                            with jobs_lock:
-                                jobs[job_id].update(status="complete", curve=curve)
-                        except Exception as error:
-                            with jobs_lock:
-                                jobs[job_id].update(status="failed", error=str(error))
-
-                    threading.Thread(target=run_sky_query, daemon=True).start()
-                    self._send_json(202, {"id": job_id})
+                    try:
+                        entry = read_curve(sky_cache_dir, name)
+                    except FileNotFoundError:
+                        self._send_json(503, {"error": "Light curve has not been built yet"})
+                        return
+                    except (OSError, ValueError) as error:
+                        self._send_json(503, {"error": "Light-curve cache unavailable: {}".format(error)})
+                        return
+                    if entry.get("archive") != index["archive"]:
+                        self._send_json(503, {"error": "Light curve has not been built for this archive yet"})
+                        return
+                    if entry.get("curve") is None:
+                        self._send_json(503, {"error": "Light curve unavailable: {}".format(entry.get("error"))})
+                        return
+                    warning = entry.get("error")
+                    if entry.get("star") != star and not warning:
+                        warning = "Star metadata changed; a rebuild is pending"
+                    self._send_json(200, {"curve": entry["curve"], "warning": warning,
+                                          "built_at": entry.get("built_at")})
                     return
 
                 if parsed_path.path == "/api/candidates":
@@ -1226,6 +1222,10 @@ def main(argv=None):
         help="Directory for generated query plots.",
     )
     parser.add_argument(
+        "--sky-cache-dir", default=DEFAULT_CACHE_DIR,
+        help="Directory containing prebuilt sky curves from BuildWebSky.",
+    )
+    parser.add_argument(
         "--host",
         default="127.0.0.1",
         help="Bind address (defaults to localhost for internal use).",
@@ -1251,7 +1251,7 @@ def main(argv=None):
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        create_handler(catalog, archive_path, output_dir, username, password),
+        create_handler(catalog, archive_path, output_dir, username, password, args.sky_cache_dir),
     )
     print("StarPipeline web app listening on http://{}:{}".format(*server.server_address))
     try:

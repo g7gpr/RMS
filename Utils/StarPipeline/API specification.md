@@ -441,11 +441,33 @@ queries. Start it from the repository environment:
 export STARPIPELINE_WEB_USERNAME='your-username'
 read -rsp 'Web password: ' STARPIPELINE_WEB_PASSWORD; echo
 export STARPIPELINE_WEB_PASSWORD
+
+# In a separate terminal, start the continuous precomputation worker:
+~/vRMS/bin/python -m Utils.StarPipeline.BuildWebSky \
+    --config .config \
+    --archive-path /archive/lightcurves/data/stars/star
+
+# Start the web server:
 ~/vRMS/bin/python Utils/StarPipeline/WebApp.py \
     --config .config \
     --archive-path /archive/lightcurves/data/stars/star \
     --output-dir /archive/lightcurves/plots/webapp
 ```
+
+The worker and server must use the same archive and cache. The default cache is
+`/archive/lightcurves/plots/webapp/sky-cache`; configure both with worker
+`--cache-dir` and server `--sky-cache-dir` if needed. The worker scans
+continuously, waiting `--interval` seconds (default 300) after each complete
+pass; `--once` runs one pass. The initial build of a large archive can take a
+long time. It publishes the star index first and each curve as it completes.
+Each pass detects changes to target files, eligible reference-star files and
+period metadata. Changes that occur during a pass are picked up in a later
+pass. The worker retains the previous curve if rebuilding fails, reports the
+failure on the web page, and retries on subsequent passes. Stars without a
+prebuilt curve, including those with no suitable reference observations, show
+an explicit unavailable message. A lock prevents multiple workers from
+writing the same cache. Source files are not changed. Restart the worker if
+the underlying star catalogue itself changes.
 
 By default, the server binds to `127.0.0.1:8080`. The browser workflow searches
 the catalogue within 0.1 degrees of entered coordinates, displays all
@@ -460,8 +482,8 @@ otherwise it generates the phase-folded query layout using phase bins.
 The sky explorer (`/sky`) displays archive star directories that match the
 loaded star catalogue in a rectangular RA/Dec projection. Drag to pan, use the
 mouse wheel to zoom, and select a star (or use the name search) to open its
-light curve in a new window. The sky index is built on its first request and
-remains cached until the server restarts. Periods come from the nearest
+light curve in a new window. The worker refreshes the sky index, so newly
+archived stars appear without restarting the web server. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
 CSV matches take precedence. Period-source labels are shown on the plot.
 The explorer selects up to five nearby archived reference stars within one
@@ -473,7 +495,8 @@ the full time range otherwise. Bin and station error bars are sample standard
 errors of their means; they are unavailable for a single observation. Click a
 bin to see the individual station means, counts and error bars. Missing
 references or coincident measurements are reported rather than silently
-substituting raw photometry. Light curves are computed in background jobs.
+substituting raw photometry. Sky curves are served directly from the worker's
+prebuilt cache; the separate, configurable query form still computes on demand.
 
 Plot generation runs in a background thread; the page polls for completion and
 displays the resulting image. Completed queries also provide a download link
