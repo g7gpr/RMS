@@ -24,6 +24,7 @@ from Utils.StarPipeline.WebSkyCache import (
 
 
 log = logging.getLogger(__name__)
+SIGNATURE_VERSION = 2
 
 
 def _star_fingerprint(star_dir):
@@ -94,21 +95,35 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
             candidates = _reference_candidates(query, by_name)
-            dependencies = sorted({name} | {candidate[0] for candidate in candidates})
-            state = {"version": CACHE_VERSION, "folded_periods": FOLDED_PERIODS,
-                     "archive": str(archive_path), "star": star,
-                     "dependencies": [(dependency, fingerprint(dependency))
-                                      for dependency in dependencies]}
-            signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
-            if previous and previous.get("signature") == signature and previous.get("error") is None:
-                continue
+            candidate_names = [candidate[0] for candidate in candidates]
+
+            def signature(checked):
+                dependencies = sorted({name} | set(checked))
+                state = {"version": SIGNATURE_VERSION, "cache_version": CACHE_VERSION,
+                         "folded_periods": FOLDED_PERIODS, "archive": str(archive_path),
+                         "star": star, "checked": checked,
+                         "dependencies": [(dependency, fingerprint(dependency))
+                                          for dependency in dependencies]}
+                return hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
+
+            if previous and previous.get("error") is None:
+                checked = previous.get("reference_candidates_checked")
+                exhausted = previous.get("reference_candidates_exhausted")
+                if (isinstance(checked, list) and isinstance(exhausted, bool)
+                        and candidate_names[:len(checked)] == checked
+                        and (not exhausted or len(candidate_names) == len(checked))
+                        and previous.get("signature") == signature(checked)):
+                    continue
             curve = binned_light_curve(query, star["period_days"],
                                        bins=100 if star["period_days"] else 1000,
-                                       archived_names=by_name)
+                                       archived_names=by_name, candidates=candidates)
+            checked = curve.pop("reference_candidates_checked")
             curve["period_source"] = star["period_source"]
             write_json(curve_path(cache_dir, name), {
-                "version": CACHE_VERSION, "name": name, "signature": signature,
+                "version": CACHE_VERSION, "name": name, "signature": signature(checked),
                 "archive": str(archive_path), "star": star, "curve": curve,
+                "reference_candidates_checked": checked,
+                "reference_candidates_exhausted": len(curve["references"]) < 5,
                 "error": None, "built_at": time.time(),
             })
             built += 1

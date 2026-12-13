@@ -464,8 +464,13 @@ Temporarily, the worker builds curves only for stars with known periods; all
 archived stars remain on the sky map and eligible as comparison stars. Existing
 cached curves for stars without periods are left untouched and remain viewable,
 but are not refreshed.
-Each pass detects changes to target files, eligible reference-star files and
-period metadata. Changes that occur during a pass are picked up in a later
+Each pass checks the target and the ordered reference candidates examined up to
+and including the fifth usable reference (or all candidates if fewer than five
+are usable). Changes to their files, the relevant candidate order, or period
+metadata trigger a rebuild. Candidates beyond the fifth usable reference cannot
+affect the selection unless an earlier candidate or the order changes.
+Existing cache entries are rebuilt once to record this dependency information.
+Changes that occur during a pass are picked up in a later
 pass. The worker retains the previous curve if rebuilding fails, reports the
 failure on the web page, and retries on subsequent passes. Stars without a
 prebuilt curve, including those with no suitable reference observations, show

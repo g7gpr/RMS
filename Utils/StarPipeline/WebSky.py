@@ -119,16 +119,19 @@ def _reference_candidates(query, archived_names):
     )
 
 
-def _select_references(query, archived_names):
+def _select_references(query, archived_names, candidates=None):
     """Choose nearby archived references with at least one coincident frame."""
     target = query.rawLightCurve()
     if not len(target):
         raise ValueError("No target observations are available")
     target_frames = set(zip(target["jd"], target["station"]))
     stations = set(target["station"])
-    candidates = _reference_candidates(query, archived_names)
+    if candidates is None:
+        candidates = _reference_candidates(query, archived_names)
     references = []
+    checked = []
     for candidate in candidates:
+        checked.append(candidate[0])
         observations = query._get_observations(candidate[0], stations)
         if any((observation["jd"], observation["station"]) in target_frames
                for observation in observations):
@@ -136,13 +139,13 @@ def _select_references(query, archived_names):
             if len(references) == 5:
                 break
     query.applyReferenceStars(references)
-    return references, target
+    return references, target, checked
 
 
-def binned_light_curve(query, period_days, bins=1000, archived_names=None):
+def binned_light_curve(query, period_days, bins=1000, archived_names=None, candidates=None):
     """Calculate station-resolved bins, using three distinct folded periods."""
     if archived_names is not None:
-        references, target_observations = _select_references(query, archived_names)
+        references, target_observations, checked = _select_references(query, archived_names, candidates)
     else:
         references = query.selectReferenceStars(min_observations=1, n_references=5)
         target_observations = query.rawLightCurve() if references else None
@@ -205,6 +208,9 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None):
             for station in np.unique(bin_stations)
         ]
         result.append(stats)
-    return {"target": query.target_name, "period_days": period_days, "epoch_jd": epoch,
-            "references": list(references), "bins": result, "bin_count": total_bins,
-            "x_min": x_min, "x_max": x_max}
+    curve = {"target": query.target_name, "period_days": period_days, "epoch_jd": epoch,
+             "references": list(references), "bins": result, "bin_count": total_bins,
+             "x_min": x_min, "x_max": x_max}
+    if archived_names is not None:
+        curve["reference_candidates_checked"] = checked
+    return curve
