@@ -303,13 +303,14 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.fillText(xLabel, w / 2 - 50, h - 10);
   ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
   ctx.fillText('Catalogue-referenced magnitude', 0, 0); ctx.restore();
-  ctx.strokeStyle = '#2466a5'; ctx.fillStyle = '#2466a5';
   if (!stationLabels && data.length > 1) {
+    ctx.strokeStyle = '#ff7f0e';
     ctx.beginPath();
     ctx.moveTo(px(data[0].x), py(data[0].mean + catalogMagnitude));
     for (const item of data.slice(1)) ctx.lineTo(px(item.x), py(item.mean + catalogMagnitude));
     ctx.stroke();
   }
+  ctx.strokeStyle = '#c0c0c0'; ctx.fillStyle = '#000';
   const plotted = [];
   for (const item of data) {
     const x = px(item.x), y = py(item.mean + catalogMagnitude);
