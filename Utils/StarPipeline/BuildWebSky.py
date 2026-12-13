@@ -71,6 +71,7 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
     failed = 0
     for number, star in enumerate(period_stars, 1):
         name = star["name"]
+        print(f"Starting {name} ({number}/{len(period_stars)})")
         previous = None
         try:
             try:
@@ -100,7 +101,7 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                 "error": None, "built_at": time.time(),
             })
             built += 1
-            log.info("Built %s (%d/%d)", name, number, len(period_stars))
+
         except Exception as error:
             failed += 1
             log.exception("Could not build %s (%d/%d)", name, number, len(period_stars))
