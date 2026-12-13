@@ -78,7 +78,7 @@ def uploadActivePlatepar(config, *, force=False):
 
 
     # Compare the active platepar text against the last uploaded copy unless an upload is forced
-    # This abstracts the details of the platepar implementation
+    # This makes the code resilient against platepar implementation changes.
 
     try:
         with open(active_path, "r", encoding="utf-8", newline="") as active_file:

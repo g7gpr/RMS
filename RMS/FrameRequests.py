@@ -35,6 +35,7 @@ from RMS.Astrometry.Conversions import datetime2UnixTime, timeStringToDatetime
 from RMS.Logger import getLogger
 from RMS.Misc import FRAME_DIR_FORMAT, RAW_FRAME_BLOCK, UTCFromTimestamp, mkdirP
 from Utils.GenerateTimelapse import IMAGE_PATTERN, buildFrameName, timestampFromFrameName
+from RMS.UploadPlatepar import uploadActivePlatepar
 
 # Get the logger from the main module
 log = getLogger("rmslogger")
@@ -1205,6 +1206,12 @@ def startFrameRequests(config, upload_manager=None):
 
     if not getattr(config, "frame_requests", False):
         return None
+
+    try:
+        uploadActivePlatepar(config, force=False)
+
+    except Exception:
+        log.exception("Frame requests: could not upload active platepar")
 
     try:
 
