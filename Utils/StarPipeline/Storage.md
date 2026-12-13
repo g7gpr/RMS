@@ -178,6 +178,9 @@ start JD, catalogue magnitude and coordinates, and pixel scale). Session
 metadata is stored once per session rather than once per observation. Source
 rows from schema `001` are retained only when all their values fit in `int16`;
 other rows are discarded individually and reported in the log and sidecar.
+For each discarded row, the log prints the source file, zero-based row index,
+all 11 named encoded values, and marks each value outside the signed `int16`
+range. Use the encoding table above to interpret the stored values.
 The authoritative raw files are unchanged, and uncompacted raw files retain
 their normal behaviour until they are compacted.
 

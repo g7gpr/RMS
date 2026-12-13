@@ -24,6 +24,10 @@ from RMS.Astrometry.Conversions import datetime2JD
 _LOG = logging.getLogger(__name__)
 _FORMAT_VERSION = 3
 _COMPACTION_DIR = ".compacted"
+_OBSERVATION_COLUMNS = (
+    "session_jd_offset", "magnitude_residual", "level", "amplitude", "fwhm",
+    "background", "snr", "saturated_count", "star_count", "xi", "eta",
+)
 
 
 def _session_metadata(filename):
@@ -174,6 +178,19 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run, force):
                         "%s: discarded %d of %d observations outside int16 range",
                         source_path, discarded, len(data),
                     )
+                    for row_index in np.flatnonzero(~fits):
+                        row = data[row_index]
+                        fields = ", ".join(
+                            "{}={}{}".format(
+                                name, int(value),
+                                " [OUT OF RANGE]" if value < limits.min or value > limits.max else "",
+                            )
+                            for name, value in zip(_OBSERVATION_COLUMNS, row)
+                        )
+                        _LOG.warning(
+                            "%s: discarded observation row %d (zero-based; encoded values): %s",
+                            source_path, row_index, fields,
+                        )
                 data = data[fits].astype(np.int16)
             observation_arrays.append(data)
             sessions.append({
