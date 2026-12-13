@@ -2190,7 +2190,6 @@ if __name__ == "__main__":
             upload_manager.start()
 
         if frameRequestsUploadEnabled(config):
-            log.info("Checking if the active platepar should be uploaded to the server")
             try:
                 uploadActivePlatepar(config, force=False)
 
@@ -2244,6 +2243,13 @@ if __name__ == "__main__":
             log.info('Starting the upload manager for frame requests...')
         upload_manager = UploadManager(config)
         upload_manager.start()
+
+    if frameRequestsUploadEnabled(config):
+        try:
+            uploadActivePlatepar(config, force=False)
+
+        except Exception:
+            log.exception("Could not upload active platepar")
 
     eventmonitor = None
 
