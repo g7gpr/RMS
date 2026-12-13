@@ -144,6 +144,7 @@ def _select_references(query, archived_names, candidates=None):
             references.append(candidate[0])
             if len(references) == 5:
                 break
+    print(f"{time.time()} Applying reference stars for {query.target_name} with {len(references)} references and {len(checked)} checked candidates")
     query.applyReferenceStars(references)
     return references, target, checked
 
