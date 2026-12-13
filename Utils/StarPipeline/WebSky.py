@@ -134,7 +134,7 @@ def _select_references(query, archived_names, candidates=None):
         candidates = _reference_candidates(query, archived_names)
     references = []
     checked = []
-    print(f"{time.time()} Starting to iterate of over {candidates}")
+    print(f"{time.time()} Starting to iterate over {len(candidates)} candidates")
     for candidate in candidates:
         checked.append(candidate[0])
         print(f"{time.time()} Checking candidate {candidate[0]} for {query.target_name}")
