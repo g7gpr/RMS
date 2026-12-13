@@ -77,12 +77,12 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
     for number, star in enumerate(period_stars, 1):
         name = star["name"]
         if number == 1:
-            print(f"Starting {name} ({number}/{len(period_stars)})")
+            print(f"{time.time()} Starting {name} ({number}/{len(period_stars)})")
         else:
             elapsed_time = datetime.datetime.now(tz=datetime.timezone.utc) - start_time
             average_time = elapsed_time / (number - 1)
             completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + average_time * (len(period_stars) - number + 1)
-            print(f"Starting {name} ({number}/{len(period_stars)}), estimated completion at {completion_time.isoformat()}")
+            print(f"{time.time()} Starting {name} ({number}/{len(period_stars)}), estimated completion at {completion_time.isoformat()} {average_time.total_seconds()} seconds per star")
 
         previous = None
         try:
@@ -92,8 +92,10 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                 pass
             except (ValueError, json.JSONDecodeError) as error:
                 log.warning("Ignoring invalid cache entry for %s: %s", name, error)
+            print(f"{time.time()} Starting query at ra={star['ra']}, dec={star['dec']}")
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
+            print(f"{time.time()} Finding candidates for {name}")
             candidates = _reference_candidates(query, by_name)
             candidate_names = [candidate[0] for candidate in candidates]
 
@@ -114,11 +116,13 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                         and (not exhausted or len(candidate_names) == len(checked))
                         and previous.get("signature") == signature(checked)):
                     continue
+            print(f"{time.time()} Starting binned light curve computation for {name} with period {star['period_days']} days")
             curve = binned_light_curve(query, star["period_days"],
                                        bins=100 if star["period_days"] else 1000,
                                        archived_names=by_name, candidates=candidates)
             checked = curve.pop("reference_candidates_checked")
             curve["period_source"] = star["period_source"]
+            print(f"{time.time()} Starting write_json for {name}")
             write_json(curve_path(cache_dir, name), {
                 "version": CACHE_VERSION, "name": name, "signature": signature(checked),
                 "archive": str(archive_path), "star": star, "curve": curve,
