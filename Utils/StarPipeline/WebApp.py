@@ -45,9 +45,11 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
+from Utils.StarPipeline.WebSky import binned_light_curve, sky_stars
 
 
 _PLOT_LOCK = threading.Lock()
+_WEB_SKY_HTML = Path(__file__).with_name("WebSky.html")
 _VARIABLE_STARS_CSV = (
     Path(__file__).resolve().parents[2]
     / "share"
@@ -80,6 +82,7 @@ _HTML = """<!doctype html>
 </head>
 <body>
   <h1>StarPipeline Photometry Query</h1>
+  <p><a href="/sky">Explore archived stars on the interactive sky map</a></p>
   <p>Select a star from the drop box below, or enter coordinates in decimal degrees.</p>
   <p>Catalogue matches within 0.1° are listed brightest first.</p>
   <label>Known variable star
@@ -554,6 +557,15 @@ def create_handler(catalog, archive_path, output_dir, username, password):
     variable_stars, skipped_variable_stars = _load_variable_stars()
     jobs = {}
     jobs_lock = threading.Lock()
+    sky_index = {}
+    sky_lock = threading.Lock()
+
+    def get_sky_index():
+        with sky_lock:
+            if not sky_index:
+                sky_index.update({star["name"]: star for star in
+                                  sky_stars(catalog, archive_path, variable_stars)})
+            return sky_index
 
     class Handler(BaseHTTPRequestHandler):
         def _authorized(self):
@@ -621,6 +633,23 @@ def create_handler(catalog, archive_path, output_dir, username, password):
             if not self._require_authentication():
                 return
             parsed_path = urlparse(self.path)
+
+            if parsed_path.path == "/sky":
+                body = _WEB_SKY_HTML.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed_path.path == "/api/sky/stars":
+                try:
+                    self._send_json(200, {"stars": list(get_sky_index().values())})
+                except (OSError, ValueError) as error:
+                    self._send_json(500, {"error": str(error)})
+                return
 
             if parsed_path.path.startswith("/profiles/") and parsed_path.path.endswith(".json"):
                 job_id = unquote(parsed_path.path[len("/profiles/"):-len(".json")])
@@ -743,6 +772,35 @@ def create_handler(catalog, archive_path, output_dir, username, password):
             parsed_path = urlparse(self.path)
             try:
                 data = self._read_json()
+                if parsed_path.path == "/api/sky/query":
+                    name = data.get("name")
+                    if not isinstance(name, str) or name not in get_sky_index():
+                        raise ValueError("Star is not in the sky index")
+                    star = dict(get_sky_index()[name])
+                    job_id = uuid.uuid4().hex
+                    with jobs_lock:
+                        jobs[job_id] = {"id": job_id, "status": "queued", "error": None}
+
+                    def run_sky_query():
+                        with jobs_lock:
+                            jobs[job_id]["status"] = "running"
+                        try:
+                            query = Query(star["ra"], star["dec"], catalog=catalog,
+                                          archive_path=archive_path, target_name=star["name"])
+                            curve = binned_light_curve(query, star["period_days"],
+                                                       bins=100 if star["period_days"] else 1000,
+                                                       archived_names=get_sky_index())
+                            curve["period_source"] = star["period_source"]
+                            with jobs_lock:
+                                jobs[job_id].update(status="complete", curve=curve)
+                        except Exception as error:
+                            with jobs_lock:
+                                jobs[job_id].update(status="failed", error=str(error))
+
+                    threading.Thread(target=run_sky_query, daemon=True).start()
+                    self._send_json(202, {"id": job_id})
+                    return
+
                 if parsed_path.path == "/api/candidates":
                     candidates = _catalog_candidates(
                         catalog,

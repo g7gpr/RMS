@@ -456,6 +456,25 @@ Period and bin count can be supplied before a plot job is started. If the
 period is left blank, the web app plots the unfolded differential light curve
 against Julian date, averaging observations into equal-width time bins;
 otherwise it generates the phase-folded query layout using phase bins.
+
+The sky explorer (`/sky`) displays archive star directories that match the
+loaded star catalogue in a rectangular RA/Dec projection. Drag to pan, use the
+mouse wheel to zoom, and select a star (or use the name search) to open its
+light curve in a new window. The sky index is built on its first request and
+remains cached until the server restarts. Periods come from the nearest
+catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
+CSV matches take precedence. Period-source labels are shown on the plot.
+The explorer selects up to five nearby archived reference stars within one
+catalogue magnitude and 10 degrees that share at least one observed frame with
+the target, and uses the ensemble mean differential method. It bins all usable
+coincident observations into 100
+phase bins when a period is known or 1,000 equal-width Julian-date bins across
+the full time range otherwise. Bin and station error bars are sample standard
+errors of their means; they are unavailable for a single observation. Click a
+bin to see the individual station means, counts and error bars. Missing
+references or coincident measurements are reported rather than silently
+substituting raw photometry. Light curves are computed in background jobs.
+
 Plot generation runs in a background thread; the page polls for completion and
 displays the resulting image. Completed queries also provide a download link
 for a `.tar.bz2` archive containing `observations.json`. The JSON structure is
