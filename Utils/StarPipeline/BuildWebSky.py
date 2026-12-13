@@ -14,7 +14,7 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.WebApp import _load_variable_stars
-from Utils.StarPipeline.WebSky import _reference_candidates, binned_light_curve, sky_stars
+from Utils.StarPipeline.WebSky import FOLDED_PERIODS, _reference_candidates, binned_light_curve, sky_stars
 from Utils.StarPipeline.WebSkyCache import (
     CACHE_VERSION, DEFAULT_CACHE_DIR, curve_path, read_curve, write_json,
 )
@@ -83,7 +83,8 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                           archive_path=archive_path, target_name=name)
             candidates = _reference_candidates(query, by_name)
             dependencies = sorted({name} | {candidate[0] for candidate in candidates})
-            state = {"version": CACHE_VERSION, "archive": str(archive_path), "star": star,
+            state = {"version": CACHE_VERSION, "folded_periods": FOLDED_PERIODS,
+                     "archive": str(archive_path), "star": star,
                      "dependencies": [(dependency, fingerprint(dependency))
                                       for dependency in dependencies]}
             signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()

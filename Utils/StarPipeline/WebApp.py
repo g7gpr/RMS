@@ -20,6 +20,7 @@ import argparse
 import base64
 import binascii
 import csv
+import gzip
 import hmac
 import json
 import math
@@ -45,7 +46,7 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
-from Utils.StarPipeline.WebSky import constellation_lines
+from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellation_lines
 from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, read_curve, read_index
 
 
@@ -58,6 +59,28 @@ _VARIABLE_STARS_CSV = (
     / "variable_stars"
     / "VariableStars.csv"
 )
+
+
+def _accepts_gzip(header):
+    """Return whether an Accept-Encoding header permits gzip."""
+    qualities = {}
+    for item in header.split(","):
+        parts = item.strip().lower().split(";")
+        encoding = parts[0].strip()
+        if not encoding:
+            continue
+        quality = 1.0
+        for parameter in parts[1:]:
+            key, separator, value = parameter.strip().partition("=")
+            if key.strip() == "q":
+                try:
+                    quality = float(value) if separator else 0.0
+                except ValueError:
+                    quality = 0.0
+                if not math.isfinite(quality) or not 0 <= quality <= 1:
+                    quality = 0.0
+        qualities[encoding] = quality
+    return qualities.get("gzip", qualities.get("*", 0.0)) > 0
 
 
 _HTML = """<!doctype html>
@@ -593,27 +616,31 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
             """Send a Basic challenge when the request lacks valid credentials."""
             if self._authorized():
                 return True
-            body = json.dumps({"error": "Authentication required"}).encode("utf-8")
-            self.send_response(401)
-            self.send_header(
-                "WWW-Authenticate",
-                'Basic realm="StarPipeline", charset="UTF-8"',
-            )
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_json(401, {"error": "Authentication required"},
+                            challenge=True)
             return False
 
-        def _send_json(self, status_code, payload):
-            body = json.dumps(payload).encode("utf-8")
+        def _send_json_bytes(self, status_code, body, challenge=False, filename=None):
+            compressed = _accepts_gzip(self.headers.get("Accept-Encoding", ""))
+            if compressed:
+                body = gzip.compress(body, compresslevel=5)
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Vary", "Accept-Encoding")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            if challenge:
+                self.send_header("WWW-Authenticate", 'Basic realm="StarPipeline", charset="UTF-8"')
+            if filename is not None:
+                self.send_header("Content-Disposition", 'attachment; filename="{}"'.format(filename.replace('"', "")))
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_json(self, status_code, payload, challenge=False):
+            body = json.dumps(payload).encode("utf-8")
+            self._send_json_bytes(status_code, body, challenge=challenge)
 
         def _read_json(self):
             length = int(self.headers.get("Content-Length", "0"))
@@ -683,18 +710,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                 except OSError:
                     self._send_json(404, {"error": "Query time profile is no longer available"})
                     return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header(
-                    "Content-Disposition",
-                    'attachment; filename="{}"'.format(
-                        Path(profile_path).name.replace('"', "")
-                    ),
-                )
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_json_bytes(200, body, filename=Path(profile_path).name)
                 return
             if parsed_path.path == "/":
                 body = _HTML.encode("utf-8")
@@ -813,6 +829,13 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                         return
                     if entry.get("curve") is None:
                         self._send_json(503, {"error": "Light curve unavailable: {}".format(entry.get("error"))})
+                        return
+                    curve = entry["curve"]
+                    if curve.get("period_days") is not None and (
+                        curve.get("x_min") != -FOLDED_PERIODS / 2.0
+                        or curve.get("x_max") != FOLDED_PERIODS / 2.0
+                    ):
+                        self._send_json(503, {"error": "Three-period light curve has not been built yet"})
                         return
                     warning = entry.get("error")
                     if entry.get("star") != star and not warning:

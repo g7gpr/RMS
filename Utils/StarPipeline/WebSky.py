@@ -13,6 +13,7 @@ from Utils.StarPipeline.Query import Query
 
 
 _SHARE = Path(__file__).resolve().parents[2] / "share"
+FOLDED_PERIODS = 3
 
 
 def constellation_lines(lines_path=None, boundaries_path=None):
@@ -139,7 +140,7 @@ def _select_references(query, archived_names):
 
 
 def binned_light_curve(query, period_days, bins=1000, archived_names=None):
-    """Calculate ensemble differential photometry and station statistics per bin."""
+    """Calculate station-resolved bins, using three distinct folded periods."""
     if archived_names is not None:
         references, target_observations = _select_references(query, archived_names)
     else:
@@ -172,10 +173,12 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None):
     if period_days is not None:
         if not math.isfinite(period_days) or period_days <= 0:
             raise ValueError("Period must be positive and finite")
-        x = ((jds - epoch) / period_days + 0.5) % 1.0 - 0.5
-        indices = np.minimum(((x + 0.5) * bins).astype(int), bins - 1)
-        x_min, x_max = -0.5, 0.5
+        x_min, x_max = -FOLDED_PERIODS / 2.0, FOLDED_PERIODS / 2.0
+        x = ((jds - epoch) / period_days - x_min) % FOLDED_PERIODS + x_min
+        total_bins = bins * FOLDED_PERIODS
+        indices = np.minimum(((x - x_min) * bins).astype(int), total_bins - 1)
     else:
+        total_bins = bins
         x = jds
         target_jds = target_observations["jd"]
         target_jds = target_jds[np.isfinite(target_jds)]
@@ -203,5 +206,5 @@ def binned_light_curve(query, period_days, bins=1000, archived_names=None):
         ]
         result.append(stats)
     return {"target": query.target_name, "period_days": period_days, "epoch_jd": epoch,
-            "references": list(references), "bins": result, "bin_count": bins,
+            "references": list(references), "bins": result, "bin_count": total_bins,
             "x_min": x_min, "x_max": x_max}

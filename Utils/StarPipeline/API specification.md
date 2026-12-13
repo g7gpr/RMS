@@ -495,15 +495,20 @@ catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
 CSV matches take precedence. Period-source labels are shown on the plot.
 The explorer selects up to five nearby archived reference stars within one
 catalogue magnitude and 10 degrees that share at least one observed frame with
-the target, and uses the ensemble mean differential method. It bins all usable
-coincident observations into 100
-phase bins when a period is known or 1,000 equal-width Julian-date bins across
+the target, and uses the ensemble mean differential method. It folds known-period
+stars over three distinct periods, displaying phase -1.5 to +1.5 with 100 bins
+per period. Observations separated by three periods share a bin, but adjacent
+periods are not repeated copies. For a star without a period it uses 1,000
+equal-width Julian-date bins across
 the full time range otherwise. Bin and station error bars are sample standard
 errors of their means; they are unavailable for a single observation. Click a
 bin to see the individual station means, counts and error bars. Missing
 references or coincident measurements are reported rather than silently
 substituting raw photometry. Sky curves are served directly from the worker's
 prebuilt cache; the separate, configurable query form still computes on demand.
+Web JSON responses use gzip when the client advertises support via
+`Accept-Encoding`; browsers decompress them automatically. Other clients can
+continue to request uncompressed JSON.
 
 Plot generation runs in a background thread; the page polls for completion and
 displays the resulting image. Completed queries also provide a download link
