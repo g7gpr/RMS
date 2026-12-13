@@ -460,6 +460,10 @@ The worker and server must use the same archive and cache. The default cache is
 continuously, waiting `--interval` seconds (default 300) after each complete
 pass; `--once` runs one pass. The initial build of a large archive can take a
 long time. It publishes the star index first and each curve as it completes.
+Temporarily, the worker builds curves only for stars with known periods; all
+archived stars remain on the sky map and eligible as comparison stars. Existing
+cached curves for stars without periods are left untouched and remain viewable,
+but are not refreshed.
 Each pass detects changes to target files, eligible reference-star files and
 period metadata. Changes that occur during a pass are picked up in a later
 pass. The worker retains the previous curve if rebuilding fails, reports the

@@ -49,13 +49,14 @@ def _star_fingerprint(star_dir):
 
 
 def build_pass(catalog, archive_path, cache_dir, variable_stars):
-    """Refresh the sky index and build missing or changed curves once."""
+    """Refresh the sky index and build missing or changed known-period curves."""
     archive_path = Path(archive_path).expanduser().resolve()
     if not archive_path.is_dir():
         raise NotADirectoryError("Light-curve archive not found: {}".format(archive_path))
     cache_dir = Path(cache_dir).expanduser()
     stars = sky_stars(catalog, archive_path, variable_stars)
     by_name = {star["name"]: star for star in stars}
+    period_stars = [star for star in stars if star["period_days"] is not None]
     write_json(cache_dir / "index.json", {
         "version": CACHE_VERSION, "archive": str(archive_path), "stars": stars,
     })
@@ -68,7 +69,7 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
 
     built = 0
     failed = 0
-    for number, star in enumerate(stars, 1):
+    for number, star in enumerate(period_stars, 1):
         name = star["name"]
         previous = None
         try:
@@ -98,10 +99,10 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                 "error": None, "built_at": time.time(),
             })
             built += 1
-            log.info("Built %s (%d/%d)", name, number, len(stars))
+            log.info("Built %s (%d/%d)", name, number, len(period_stars))
         except Exception as error:
             failed += 1
-            log.exception("Could not build %s (%d/%d)", name, number, len(stars))
+            log.exception("Could not build %s (%d/%d)", name, number, len(period_stars))
             entry = {"version": CACHE_VERSION, "name": name, "signature": None,
                      "archive": str(archive_path), "error": str(error), "built_at": None, "curve": None}
             if previous and previous.get("archive") == str(archive_path) and previous.get("curve") is not None:
@@ -109,7 +110,8 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                 entry["built_at"] = previous.get("built_at")
                 entry["star"] = previous.get("star")
             write_json(curve_path(cache_dir, name), entry)
-    log.info("Pass complete: %d stars, %d built, %d failed", len(stars), built, failed)
+    log.info("Pass complete: %d known-period stars (%d indexed), %d built, %d failed",
+             len(period_stars), len(stars), built, failed)
     return built, failed
 
 
