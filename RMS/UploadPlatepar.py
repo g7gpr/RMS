@@ -16,16 +16,21 @@ from RMS.UploadManager import createRemoteDirectory, getSSHAndSFTP
 log = getLogger("rmslogger")
 
 
-def uploadActivePlatepar(config):
-    """ Upload a changed active platepar and record the uploaded text locally.
+def uploadActivePlatepar(config, *, force=False):
+    """ Upload a changed active platepar and record the uploaded platepar locally.
 
         The active file is in config.config_file_path. The last uploaded copy is kept under
-        config.data_dir/config.last_uploaded_platepar, or in the configured absolute directory. The server
-        copy is stored under config.remote_dir/ActivePlatepar with the active platepar's filename.
+        config.data_dir/config.last_uploaded_platepar. The latter must be a relative path within data_dir.
+        Symbolic links are permitted.
+        The server copy is stored under config.remote_dir/active_platepar with the active platepar's filename.
+
         A failed upload never updates the local copy.
 
     Arguments:
         config: [Config] RMS configuration containing platepar paths and SSH connection settings.
+
+    Keyword arguments:
+        force: [bool] Upload even if the last uploaded copy matches. False by default.
 
     Return:
         [bool] True if the local copy already matches or the upload succeeds; False on an error.
@@ -35,10 +40,23 @@ def uploadActivePlatepar(config):
     active_path = os.path.join(os.path.expanduser(config.config_file_path), config.platepar_name)
 
 
-    # Compute the path to the last uploaded platepar
-    last_dir = os.path.expanduser(config.last_uploaded_platepar)
-    if not os.path.isabs(last_dir):
-        last_dir = os.path.join(os.path.expanduser(config.data_dir), last_dir)
+    # Compute the path to the last uploaded platepar, prohibiting escaping from config.data_dir to prevent confusion
+    # on machines running multiple stations under a shared ownership scheme.
+    last_relative = os.path.expanduser(config.last_uploaded_platepar)
+    if os.path.isabs(last_relative):
+        log.error("Invalid last_uploaded_platepar: the directory must be relative to data_dir")
+        return False
+
+    data_dir = os.path.abspath(os.path.expanduser(config.data_dir))
+    last_dir = os.path.abspath(os.path.join(data_dir, last_relative))
+
+    try:
+        inside_data_dir = os.path.commonpath((data_dir, last_dir)) == data_dir
+    except ValueError:
+        inside_data_dir = False
+    if not inside_data_dir:
+        log.error("Invalid last_uploaded_platepar: the directory must be inside data_dir")
+        return False
 
 
     # Get the platepar filename
@@ -46,9 +64,8 @@ def uploadActivePlatepar(config):
 
     # Compute the path to the last uploaded platepar
     last_path = os.path.join(last_dir, filename)
-
     # Compute the path to the remote platepar and a temporary name for a working copy
-    remote_dir = posixpath.join(config.remote_dir, "ActivePlatepar")
+    remote_dir = posixpath.join(config.remote_dir, "active_platepar")
     remote_path = posixpath.join(remote_dir, filename)
     remote_temp = posixpath.join(remote_dir, f".{filename}.{uuid.uuid4().hex}.tmp")
 
@@ -60,20 +77,21 @@ def uploadActivePlatepar(config):
     remote_pending = False
 
 
-    # Compare the active platepar text against the last uploaded copy, and upload if they differ
+    # Compare the active platepar text against the last uploaded copy unless an upload is forced
     # This abstracts the details of the platepar implementation
 
     try:
         with open(active_path, "r", encoding="utf-8", newline="") as active_file:
             active_text = active_file.read()
 
-        try:
-            with open(last_path, "r", encoding="utf-8", newline="") as last_file:
-                if last_file.read() == active_text:
-                    log.debug("Active platepar matches the last uploaded copy")
-                    return True
-        except FileNotFoundError:
-            pass
+        if not force:
+            try:
+                with open(last_path, "r", encoding="utf-8", newline="") as last_file:
+                    if last_file.read() == active_text:
+                        log.debug("Active platepar matches the last uploaded copy")
+                        return True
+            except FileNotFoundError:
+                pass
 
 
         # Create the local directory for the last uploaded platepar
@@ -168,6 +186,9 @@ if __name__ == "__main__":
     arg_parser.add_argument('-c', '--config', nargs=1, metavar='CONFIG_PATH', type=str,
         help="Path to a config file which will be used instead of the default one.")
 
+    arg_parser.add_argument('-f', '--force', action='store_true',
+        help="Upload the active platepar even if it matches the last uploaded copy.")
+
     # Parse the command line arguments
     cml_args = arg_parser.parse_args()
 
@@ -181,5 +202,5 @@ if __name__ == "__main__":
     log_manager.initLogging(config, 'upload_platepar_')
 
     # Check and upload the active platepar
-    if not uploadActivePlatepar(config):
+    if not uploadActivePlatepar(config, force=cml_args.force):
         raise SystemExit(1)
