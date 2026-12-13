@@ -9,9 +9,9 @@ body { font: 16px system-ui, sans-serif; color: #202124; margin: 1.5rem; }
 button, input { font: inherit; padding: .35rem; }
 button { cursor: pointer; }
 canvas { width: 100%; height: 65vh; min-height: 340px; border: 1px solid #aaa; display: block; }
-#sky { cursor: grab; touch-action: none; background: #101725; }
+#sky { cursor: grab; touch-action: none; background: #000; }
 #sky:active { cursor: grabbing; }
-body.map-page { margin: 0; overflow: hidden; background: #101725; }
+body.map-page { margin: 0; overflow: hidden; background: #000; }
 .map-page #page-nav, .map-page #title { display: none; }
 .map-page #map-view:not([hidden]) { position: fixed; inset: 0; }
 .map-page #sky { width: 100%; height: 100%; min-height: 0; border: 0; }
@@ -122,7 +122,7 @@ function drawSegments(ctx, segments, w, h, shorten = false) {
 function drawMap() {
   if ($('map-view').hidden) return;
   const [ctx, w, h] = setup($('sky'));
-  ctx.fillStyle = '#101725'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
   ctx.lineWidth = 1;
   ctx.strokeStyle = '#526171'; ctx.setLineDash([3, 5]); drawSegments(ctx, skyBoundaries, w, h);
   ctx.strokeStyle = '#5c91c5'; ctx.setLineDash([]); drawSegments(ctx, skyLines, w, h, true);
