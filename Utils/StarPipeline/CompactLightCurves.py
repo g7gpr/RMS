@@ -60,7 +60,7 @@ def _atomic_write_json(filename, data):
             delete=False,
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
-            json.dump(data, temporary_file, separators=(",", ":"), sort_keys=True)
+            json.dump(data, temporary_file, separators=(",", ":"), sort_keys=True, indent=4)
             temporary_file.flush()
             os.fsync(temporary_file.fileno())
         os.replace(str(temporary_path), str(filename))
@@ -227,14 +227,18 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
 
     compacted_files = 0
     star_dirs = sorted(path for path in archive_root.iterdir() if path.is_dir() and not path.name.startswith("."))
-    try:
-        from tqdm import tqdm
 
-        star_dirs = tqdm(star_dirs, desc="Compacting stars")
-    except ImportError:
-        pass
+    compaction_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+    for i, star_dir in enumerate(star_dirs):
+        if i > 0:
 
-    for star_dir in star_dirs:
+            elapsed = datetime.datetime.now(tz=datetime.timezone.utc) - compaction_start_time
+            time_per_star = elapsed / i
+            remaining_stars = len(star_dirs) - i
+            forecasted_completion = datetime.datetime.now(tz=datetime.timezone.utc) + (time_per_star * remaining_stars)
+            _LOG.info(
+                f"Starting {star_dir.name} Completed {i}/{len(star_dirs)} forecasted completion time {forecasted_completion}")
+
         station_dirs = sorted(
             path
             for path in star_dir.iterdir()
