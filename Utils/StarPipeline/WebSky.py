@@ -147,6 +147,7 @@ def _select_references(query, archived_names, candidates=None):
 def binned_light_curve(query, period_days, bins=1000, archived_names=None, candidates=None):
     """Calculate station-resolved bins, using three distinct folded periods."""
     if archived_names is not None:
+        print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references, target_observations, checked = _select_references(query, archived_names, candidates)
     else:
         print(f"{time.time()} Selecting reference stars for {query.target_name}")
