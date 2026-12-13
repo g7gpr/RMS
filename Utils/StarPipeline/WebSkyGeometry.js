@@ -10,6 +10,11 @@ const SkyGeometry = (() => {
     ra *= radians; dec *= radians;
     return [Math.cos(dec)*Math.cos(ra), Math.cos(dec)*Math.sin(ra), Math.sin(dec)];
   }
+  function coordinates(v) {
+    const ra = ((Math.atan2(v[1], v[0]) / radians) + 360) % 360;
+    const dec = Math.atan2(v[2], Math.hypot(v[0], v[1])) / radians;
+    return [ra, dec];
+  }
   function camera() {
     return {forward: [-1, 0, 0], right: [0, -1, 0], up: [0, 0, 1], fov: 90};
   }
@@ -69,5 +74,5 @@ const SkyGeometry = (() => {
     return [[a[0] + dx * startTrim / length, a[1] + dy * startTrim / length],
             [b[0] - dx * endTrim / length, b[1] - dy * endTrim / length]];
   }
-  return {vector, camera, center, project, ray, pan, zoom, arc, dot, shortenSegment};
+  return {vector, coordinates, camera, center, project, ray, pan, zoom, arc, dot, shortenSegment};
 })();

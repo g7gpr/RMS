@@ -24,6 +24,8 @@ body.map-page { margin: 0; overflow: hidden; background: #000; }
 #map-controls { position: fixed; top: 3.5rem; right: .5rem; z-index: 2;
   padding: .75rem; background: #f5f5f5; border-radius: 4px; }
 #map-controls label, #map-controls button, #map-controls a { display: block; margin: .4rem 0; }
+#sky-coordinates { position: fixed; bottom: .5rem; left: .5rem; color: #ddd;
+  font: 14px system-ui, sans-serif; pointer-events: none; }
 #curve { cursor: crosshair; }
 #status { white-space: pre-wrap; }
 .error { color: #a00; }
@@ -38,6 +40,7 @@ th:first-child, td:first-child { text-align: left; }
 <p id="status" role="status">Loading…</p>
 <section id="map-view" hidden>
   <canvas id="sky" aria-label="Draggable sky map"></canvas>
+  <div id="sky-coordinates" aria-label="Pointer coordinates"></div>
   <button id="map-menu-button" type="button" aria-label="Sky map controls" aria-expanded="false"
           aria-controls="map-controls">
     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
@@ -72,6 +75,7 @@ const $ = id => document.getElementById(id);
 if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
 let stars = [], curve = null, selectedBin = null, points = [];
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
+let pointerPosition = null;
 const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
 const fmt = value => value == null ? 'not estimable' : value.toFixed(5);
 async function json(url, options) {
@@ -85,6 +89,19 @@ function setup(canvas) {
   canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
   const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return [ctx, rect.width, rect.height];
+}
+function updateCoordinates() {
+  const readout = $('sky-coordinates');
+  if (!pointerPosition) { readout.textContent = ''; return; }
+  const rect = $('sky').getBoundingClientRect();
+  const x = pointerPosition.x - rect.left, y = pointerPosition.y - rect.top;
+  if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) {
+    readout.textContent = '';
+    return;
+  }
+  const [ra, dec] = SkyGeometry.coordinates(SkyGeometry.ray(x, y, camera, rect.width, rect.height));
+  const raText = ra.toFixed(3);
+  readout.textContent = `RA: ${raText === '360.000' ? '0.000' : raText}°  Dec: ${dec.toFixed(3)}°`;
 }
 function prepareSegments(segments) {
   return segments.map(([ra1, dec1, ra2, dec2]) =>
@@ -137,6 +154,7 @@ function drawMap() {
     const radius = Math.max(1.3, Math.min(3.5, (9 - star.mag) / 2));
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
   }
+  updateCoordinates();
 }
 function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
@@ -185,9 +203,10 @@ $('sky').addEventListener('pointerdown', e => {
   e.currentTarget.setPointerCapture(e.pointerId);
 });
 $('sky').addEventListener('pointermove', e => {
-  if (!drag) return;
+  pointerPosition = {x: e.clientX, y: e.clientY};
+  if (!drag) { updateCoordinates(); return; }
   if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true;
-  if (!drag.moved) return;
+  if (!drag.moved) { updateCoordinates(); return; }
   const rect = e.currentTarget.getBoundingClientRect();
   SkyGeometry.pan(camera, drag.x - rect.left, drag.y - rect.top,
                   e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
@@ -208,8 +227,13 @@ $('sky').addEventListener('pointerup', e => {
   drag = null;
 });
 $('sky').addEventListener('pointercancel', () => { drag = null; });
+$('sky').addEventListener('pointerleave', () => {
+  pointerPosition = null;
+  updateCoordinates();
+});
 $('sky').addEventListener('wheel', e => {
   e.preventDefault();
+  pointerPosition = {x: e.clientX, y: e.clientY};
   const rect = e.currentTarget.getBoundingClientRect();
   SkyGeometry.zoom(camera, Math.exp(e.deltaY * .001), e.clientX - rect.left,
                    e.clientY - rect.top, rect.width, rect.height);
