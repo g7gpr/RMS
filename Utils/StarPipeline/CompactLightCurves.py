@@ -114,11 +114,11 @@ def _safe_source_id(path, station_dir):
     return (Path(station_dir.name) / relative).as_posix()
 
 
-def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
+def _compact_year(star_dir, year, source_files, min_new_files, dry_run, force):
     compact_dir = star_dir / _COMPACTION_DIR / str(year)
     manifest_path = compact_dir / "manifest.json"
     if dry_run:
-        manifest = _read_manifest(manifest_path)
+        manifest = _read_manifest(manifest_path) if not force else {"source_files": [], "chunks": []}
         completed_sources = set(manifest["source_files"])
         pending = [
             (source_id, path)
@@ -128,7 +128,7 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
         if not pending or (manifest["chunks"] and len(pending) < min_new_files):
             return 0
         _LOG.info(
-            "%s/%s: would compact %d new session files",
+            "%s/%s: would compact %d session files",
             star_dir.name,
             year,
             len(pending),
@@ -139,7 +139,11 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
     lock_path = compact_dir / "manifest.lock"
     with lock_path.open("a+b") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        manifest = _read_manifest(manifest_path)
+        manifest = _read_manifest(manifest_path) if not force else {
+            "format_version": _FORMAT_VERSION,
+            "source_files": [],
+            "chunks": [],
+        }
         completed_sources = set(manifest["source_files"])
         pending = [
             (source_id, path)
@@ -210,7 +214,7 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
         return len(pending)
 
 
-def compactArchive(archive_root, min_new_files=10, dry_run=False):
+def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False):
     """Compact new source files by star and session-start year.
 
     The first compaction for a year includes all available source sessions.
@@ -218,6 +222,8 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
     are available across all stations observing that star. Smaller pending
     sets remain readable as raw files. Rows with values outside the int16 range
     are discarded from the compacted output, not from the source files.
+    With ``force``, rebuild each star/year with available raw sessions, ignoring
+    the existing manifest and threshold. Superseded chunks are retained for readers.
     """
     archive_root = Path(archive_root).expanduser()
     if not archive_root.is_dir():
@@ -259,6 +265,7 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False):
                 sorted(source_files),
                 min_new_files,
                 dry_run,
+                force,
             )
 
     return compacted_files
@@ -282,6 +289,11 @@ def main(argv=None):
         action="store_true",
         help="Report compaction work without reading or writing observation arrays",
     )
+    parser.add_argument(
+        "-f", "--force",
+        action="store_true",
+        help="Rebuild compacted files from all available raw sessions, ignoring existing manifests",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -289,6 +301,7 @@ def main(argv=None):
         args.archive_root,
         min_new_files=args.min_new_files,
         dry_run=args.dry_run,
+        force=args.force,
     )
     _LOG.info("%d source session files selected for compaction", compacted_files)
 

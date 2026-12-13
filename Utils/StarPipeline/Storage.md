@@ -212,9 +212,15 @@ Run a dry-run first, then execute the compactor:
 ```
 
 Use `--archive-root PATH` to select a different archive and
-`--min-new-files COUNT` to change the incremental batch threshold. The command
-is suitable for periodic scheduling; repeated runs are idempotent when there
-are no new source sessions.
+`--min-new-files COUNT` to change the incremental batch threshold. Use
+`--force` (or `-f`) to rebuild each star/year that has raw sessions, ignoring
+the threshold and any existing manifest, including an older format. Combine
+it with `--dry-run` to preview the number of source files. Rebuilds atomically
+replace the manifest and retain superseded chunks and sidecars so concurrent
+queries using the previous manifest can finish; these files consume disk space
+but are not read by new queries. Star/years without raw sessions are untouched.
+The command is suitable for periodic scheduling; repeated runs without
+`--force` are idempotent when there are no new source sessions.
 
 ## Reconstructed query observations
 
