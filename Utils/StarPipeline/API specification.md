@@ -502,7 +502,9 @@ per period. Observations separated by three periods share a bin, but adjacent
 periods are not repeated copies. For a star without a period it uses 1,000
 equal-width Julian-date bins across
 the full time range otherwise. Bin and station error bars are sample standard
-errors of their means; they are unavailable for a single observation. Click a
+errors of their means; they are unavailable for a single observation. A line
+connects the means of successive populated light-curve bins, including across
+empty bins. Click a
 bin to see the individual station means, counts and error bars. Missing
 references or coincident measurements are reported rather than silently
 substituting raw photometry. Sky curves are served directly from the worker's
