@@ -489,7 +489,7 @@ Drag continuously around the sky and use the mouse wheel to zoom; the maximum
 diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Choosing a star in the
 map controls search centers it at a 5-degree diagonal field of view; clicking
-the star on the map opens its light curve in a new window. The worker refreshes the sky index, so newly
+the star on the map opens its light curve in the same tab. The worker refreshes the sky index, so newly
 archived stars appear without restarting the web server. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
 CSV matches take precedence. Period-source labels are shown on the plot.

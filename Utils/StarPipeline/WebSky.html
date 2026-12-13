@@ -140,7 +140,7 @@ function drawMap() {
 }
 function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
-  window.open('/sky?star=' + encodeURIComponent(name), '_blank');
+  window.location.href = '/sky?star=' + encodeURIComponent(name);
 }
 function centerSearchedStar(reportError = true) {
   const star = stars.find(item => item.name === $('find-star').value);
