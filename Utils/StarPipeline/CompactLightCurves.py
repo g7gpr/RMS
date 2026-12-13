@@ -206,14 +206,7 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run):
         manifest["year"] = year
         _atomic_write_json(manifest_path, manifest)
 
-        _LOG.info(
-            "%s/%s: compacted %d session files into %s (%d observations)",
-            star_dir.name,
-            year,
-            len(pending),
-            chunk_name,
-            len(observations),
-        )
+
         return len(pending)
 
 
