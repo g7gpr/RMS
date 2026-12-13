@@ -210,6 +210,7 @@ from RMS.EventMonitor import EventMonitor
 from RMS.DownloadMask import downloadNewMask
 from RMS.Formats.ObservationSummary import startObservationSummaryReport
 from Utils.AuditConfig import compareConfigs
+from UploadPlatepar import uploadActivePlatepar
 
 # Flag indicating that capturing should be stopped
 STOP_CAPTURE = False
@@ -2188,6 +2189,12 @@ if __name__ == "__main__":
             upload_manager = UploadManager(config)
             upload_manager.start()
 
+        if frameRequestsUploadEnabled(config):
+            try:
+                uploadActivePlatepar(config, force=False)
+
+            except Exception:
+                log.exception("Could not upload active platepar")
 
         log.info("Running for " + str(duration/60/60) + ' hours...')
 
