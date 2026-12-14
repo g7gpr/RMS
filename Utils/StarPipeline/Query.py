@@ -807,14 +807,15 @@ class Query:
             start_time = time.perf_counter()
             print("Getting observations for star:", star_name)
             if target_stations is None:
+
                 observations = self._getObservations(star_name)
-                target_stations = set(
-                    str(station) for station in np.unique(observations["station"])
-                ) if len(observations) else set()
+                target_stations = set(str(station) for station in np.unique(observations["station"])) if len(observations) else set()
+
             else:
                 observations = self._getObservations(star_name, target_stations)
 
-            for obs in observations:
+            print("Building observation return dictionary for star:", star_name)
+            for obs in tqdm.tqdm(observations):
                 jd = float(obs["jd"])
                 station = str(obs["station"])
                 frame_dict.setdefault(jd, {}).setdefault(station, {})[star_name] = {
