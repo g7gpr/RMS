@@ -109,7 +109,7 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
                 pass
             except (ValueError, json.JSONDecodeError) as error:
                 log.warning("Ignoring invalid cache entry for %s: %s", name, error)
-            print(f"{time.time()} Starting query at ra={star['ra']}, dec={star['dec']}")
+            print(f"{time.time()} Starting query at ra={star['ra']:.3f}, dec={star['dec']:.3f}")
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
             print(f"{time.time()} Finding candidates for {name}")
