@@ -279,14 +279,19 @@ $('sky').addEventListener('wheel', e => {
 
 function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   const [ctx, w, h] = setup(canvas), margin = {left: 80, right: 25, top: 25, bottom: 60};
+  if (stationLabels) margin.bottom = 100;
   ctx.clearRect(0, 0, w, h);
   const xs = data.map(d => d.x), values = data.flatMap(d =>
     [d.mean + catalogMagnitude - (d.error || 0), d.mean + catalogMagnitude + (d.error || 0)]);
   let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
   if (limits) { xmin = limits[0]; xmax = limits[1]; }
-  if (xmin === xmax) { xmin -= .5; xmax += .5; }
+  if (stationLabels) { xmin -= .5; xmax += .5; }
+  else if (xmin === xmax) { xmin -= .5; xmax += .5; }
   if (ymin === ymax) { ymin -= .01; ymax += .01; }
   const pad = (ymax - ymin) * .1; ymin -= pad; ymax += pad;
+  ctx.font = '12px system-ui';
+  const yLabels = Array.from({length: 5}, (_, i) => (ymin + (ymax - ymin) * i / 4).toFixed(3));
+  margin.left = Math.max(margin.left, 35 + Math.max(...yLabels.map(label => ctx.measureText(label).width)) + 8);
   const px = x => margin.left + (x - xmin) / (xmax - xmin) * (w - margin.left - margin.right);
   // Astronomical magnitude increases downwards.
   const py = y => margin.top + (y - ymin) / (ymax - ymin) * (h - margin.top - margin.bottom);
@@ -294,11 +299,20 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.strokeRect(margin.left, margin.top, w - margin.left - margin.right, h - margin.top - margin.bottom);
   for (let i = 0; i <= 4; i++) {
     const y = ymin + (ymax - ymin) * i / 4;
-    ctx.fillText(y.toFixed(3), 5, py(y) + 4);
+    ctx.save(); ctx.textAlign = 'right';
+    ctx.fillText(yLabels[i], margin.left - 8, py(y) + 4); ctx.restore();
     if (!stationLabels) {
       const x = xmin + (xmax - xmin) * i / 4;
       ctx.fillText(x.toFixed(curve && curve.period_days ? 3 : 2), px(x) - 18, h - margin.bottom + 18);
     }
+  }
+  if (stationLabels) {
+    ctx.save(); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const item of data) {
+      ctx.save(); ctx.translate(px(item.x), h - margin.bottom + 9); ctx.rotate(-Math.PI / 3);
+      ctx.fillText(item.station, 0, 0); ctx.restore();
+    }
+    ctx.restore();
   }
   ctx.fillText(xLabel, w / 2 - 50, h - 10);
   ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
@@ -344,7 +358,7 @@ function showBin(bin) {
 }
 function drawStationChart() {
   if (!selectedBin || $('bin-view').hidden) return;
-  drawPlot($('station-chart'), selectedBin.stations.map((station, x) => ({...station, x})), 'Stations (see table)', true);
+  drawPlot($('station-chart'), selectedBin.stations.map((station, x) => ({...station, x})), 'Station', true);
 }
 $('curve').addEventListener('click', e => {
   const rect = e.currentTarget.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;

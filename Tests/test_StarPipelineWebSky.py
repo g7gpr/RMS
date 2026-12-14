@@ -611,8 +611,35 @@ def test_sky_view_loads_in_browser(tmp_path):
                   rows[0].cells[1].textContent === '5.00000' &&
                   rows[1].cells[1].textContent === '7.00000' &&
                   rows[0].cells[2].textContent === 'not estimable';
-                if (!plotCorrect || !binCorrect) {
-                  document.getElementById('result').textContent = 'FAIL: curve'; return;
+                const stationContext = current.getElementById('station-chart').getContext('2d');
+                const stationText = stationContext.fillText, positions = [], stationLabels = [];
+                const stationArc = stationContext.arc, dots = [];
+                stationContext.arc = function(x, y, ...rest) {
+                  dots.push(x); return stationArc.call(this, x, y, ...rest);
+                };
+                const stationRect = stationContext.strokeRect, bounds = [];
+                stationContext.strokeRect = function(x, y, width, height) {
+                  bounds.push([x, x + width]); return stationRect.call(this, x, y, width, height);
+                };
+                stationContext.fillText = function(text, x, y, ...rest) {
+                  if (/^-?\\d+\\.\\d{3}$/.test(text)) {
+                    positions.push({left: x - this.measureText(text).width, align: this.textAlign});
+                  }
+                  if (text === 'AA0001' || text === 'BB0001') {
+                    stationLabels.push({text, x: this.getTransform().e / curveWin.devicePixelRatio});
+                  }
+                  return stationText.call(this, text, x, y, ...rest);
+                };
+                curveWin.eval('drawStationChart()');
+                const axisSpacing = positions.length === 5 &&
+                  positions.every(position => position.align === 'right' && position.left >= 35);
+                const stationLayout = bounds.length === 1 && dots.length === 2 &&
+                  dots.every(x => x > bounds[0][0] && x < bounds[0][1]) &&
+                  stationLabels.map(label => label.text).join(',') === 'AA0001,BB0001' &&
+                  stationLabels.every((label, i) => Math.abs(label.x - dots[i]) < 1e-8);
+                if (!plotCorrect || !binCorrect || !axisSpacing || !stationLayout) {
+                  document.getElementById('result').textContent = 'FAIL: curve ' +
+                    JSON.stringify({plotCorrect, binCorrect, axisSpacing, stationLayout, bounds, dots, stationLabels}); return;
                 }
                 current.querySelector('#page-nav a[href="/sky"]').click();
                 const returnTimer = setInterval(() => {
