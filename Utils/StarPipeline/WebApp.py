@@ -887,20 +887,32 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                             or len(set(names)) != len(names)
                             or isinstance(bin_index, bool) or not isinstance(bin_index, int)):
                         raise ValueError("A star, bin index and non-empty list of unique station names are required")
-                    index = readIndex(sky_cache_dir, archive_path)
+                    try:
+                        index = readIndex(sky_cache_dir, archive_path)
+                    except (OSError, ValueError, KeyError) as error:
+                        self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
+                        return
                     star = next((item for item in index["stars"] if item["name"] == name), None)
                     if star is None:
                         raise ValueError("Star is not in the sky index")
-                    entry = readCurve(sky_cache_dir, name)
+                    try:
+                        entry = readCurve(sky_cache_dir, name)
+                    except (OSError, ValueError) as error:
+                        self._send_json(503, {"error": "Light-curve cache unavailable: {}".format(error)})
+                        return
                     if entry.get("archive") != index["archive"] or entry.get("curve") is None:
-                        raise ValueError("Light curve is not available for this archive")
+                        self._send_json(503, {"error": "Light curve is not available for this archive"})
+                        return
                     curve = entry["curve"]
                     bin_data = next((item for item in curve["bins"] if item["index"] == bin_index), None)
                     if bin_data is None or not set(names).issubset({item["station"] for item in bin_data["stations"]}):
                         raise ValueError("Stations must belong to the selected light-curve bin")
                     cached_star = entry.get("star")
-                    if not isinstance(cached_star, dict) or not isinstance(cached_star.get("mag"), (int, float)):
-                        raise ValueError("Light-curve catalogue magnitude unavailable; rebuild the sky cache")
+                    if (not isinstance(cached_star, dict)
+                            or not isinstance(cached_star.get("mag"), (int, float))
+                            or not math.isfinite(cached_star["mag"])):
+                        self._send_json(503, {"error": "Light-curve catalogue magnitude unavailable; rebuild the sky cache"})
+                        return
                     query = Query(cached_star["ra"], cached_star["dec"], catalog=catalog,
                                   archive_path=archive_path, target_name=name)
                     curves = stationLightCurves(query, curve["references"], names)

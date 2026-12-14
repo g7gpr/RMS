@@ -517,8 +517,14 @@ references or coincident measurements are reported rather than silently
 substituting raw photometry. Sky curves are served directly from the worker's
 prebuilt cache; the separate, configurable query form still computes on demand.
 The bin view fetches a live station map using the same GMN station coordinates
-and Natural Earth coastline sources as the PDF plots; stations without known
-coordinates are listed. Both charts show the catalogue magnitude as a dashed
+and Natural Earth coastline sources as the PDF plots; markers are unlabelled and
+stations without known coordinates are listed. Select one or more stations in
+the table and choose **Plot selected stations** to retrieve their individual
+unfolded light curves from the archive. The selected curves use the cached
+reference stars and the same station-and-JD matching as the prebuilt curve.
+They share 1,000 equal-width Julian-date bins across their combined matched
+observation range; the points are bin means, not individual observations.
+Stations without matching observations are reported. All three charts show the catalogue magnitude as a dashed
 red line. For folded curves, a purple GCVS estimate is displayed when a
 matching entry has usable elements, evaluated at the curve epoch plus each
 displayed phase times its folding period. This is an approximate prediction;

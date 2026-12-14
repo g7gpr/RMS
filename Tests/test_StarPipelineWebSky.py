@@ -149,6 +149,27 @@ class FakeQuery:
         }
 
 
+def test_individual_station_curves_match_reference_frames_and_report_empty():
+    class DuplicateQuery(FakeQuery):
+        def _getObservations(self, name, stations=None):
+            rows = super()._getObservations(name, stations)
+            if name == "target" and (stations is None or "AA0001" in stations):
+                duplicate = np.array([(2450000., "AA0001", 6., 0.)], dtype=rows.dtype)
+                rows = np.concatenate((rows, duplicate))
+            return rows
+
+    curves = WebSky.stationLightCurves(DuplicateQuery(), ["reference"],
+                                       ["AA0001", "BB0001", "CC0001"], bins=1)
+    assert [item["station"] for item in curves] == ["AA0001", "BB0001", "CC0001"]
+    assert curves[0]["bins"][0] == {
+        "x": 2450000.5, "mean": 4., "error": pytest.approx(1.), "count": 2}
+    assert curves[1]["bins"][0] == {
+        "x": 2450000., "mean": 3., "error": None, "count": 1}
+    assert curves[2]["bins"] == []
+    with pytest.raises(ValueError, match="No differential observations"):
+        WebSky.stationLightCurves(DuplicateQuery(), ["reference"], ["CC0001"])
+
+
 def test_unfolded_bins_include_last_time_and_station_errors():
     curve = WebSky.binnedLightCurve(FakeQuery(), None, bins=1000)
     first, last = curve["bins"]
@@ -366,6 +387,7 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(WebApp, "_default_gcvs_catalog", lambda: Model())
     monkeypatch.setattr(WebApp, "getStationCoordinates", lambda names: {"AA0001": (10., 20.)})
     monkeypatch.setattr(WebApp, "_world_coastline_segments", lambda: [[[-1, 0], [1, 0]]])
+    monkeypatch.setattr(WebApp, "Query", lambda *args, **kwargs: FakeQuery())
     cache = tmp_path / "cache"
     WebSkyCache.writeJson(cache / "index.json", {
         "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": [star, reference]
@@ -419,6 +441,42 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         assert result["star"] == star
         assert result["prediction"] is None
         assert result["warning"] is None
+        selection = {"name": "target", "bin_index": curve["bins"][0]["index"],
+                     "stations": ["AA0001", "BB0001"]}
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(base + "/api/sky/station-curves",
+                           data=json.dumps(selection).encode(),
+                           headers={"Content-Type": "application/json"}), timeout=5)
+        assert error.value.code == 401
+        individual = request("/api/sky/station-curves", selection)
+        assert individual["catalog_magnitude"] == 4.
+        assert individual["references"] == ["reference"]
+        assert [item["station"] for item in individual["stations"]] == selection["stations"]
+        assert individual["stations"][0]["bins"][-1]["x"] == 2450001.
+        assert individual["stations"][1]["bins"][0]["mean"] == 3.
+        class MissingStationQuery(FakeQuery):
+            def _getObservations(self, name, stations=None):
+                observations = super()._getObservations(name, stations)
+                return observations[observations["station"] != "BB0001"]
+
+        monkeypatch.setattr(WebApp, "Query", lambda *args, **kwargs: MissingStationQuery())
+        individual = request("/api/sky/station-curves", selection)
+        assert individual["stations"][1]["bins"] == []
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/station-curves", {**selection, "stations": ["BB0001"]})
+        assert error.value.code == 400
+        assert "No differential observations" in error.value.read().decode()
+        monkeypatch.setattr(WebApp, "Query", lambda *args, **kwargs: FakeQuery())
+        for invalid in ([], ["AA0001", "AA0001"], [["AA0001"]], ["CC0001"]):
+            with pytest.raises(HTTPError) as error:
+                request("/api/sky/station-curves", {**selection, "stations": invalid})
+            assert error.value.code == 400
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/station-curves", {**selection, "bin_index": True})
+        assert error.value.code == 400
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/station-curves", {**selection, "name": "../invalid"})
+        assert error.value.code == 400
         folded = WebSky.binnedLightCurve(FakeQuery(), 2., bins=100)
         cached = WebSkyCache.readCurve(cache, "target")
         cached["curve"] = folded
@@ -452,6 +510,10 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
             request("/api/sky/query", {"name": "target"})
         assert error.value.code == 503
         assert "catalogue magnitude unavailable" in error.value.read().decode()
+        folded_selection = {**selection, "bin_index": folded["bins"][0]["index"]}
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/station-curves", folded_selection)
+        assert error.value.code == 503
         cached["star"] = star
         cached["error"] = "rebuild failed"
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
@@ -459,6 +521,9 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         WebSkyCache.curvePath(cache, "target").write_text("invalid json")
         with pytest.raises(HTTPError) as error:
             request("/api/sky/query", {"name": "target"})
+        assert error.value.code == 503
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/station-curves", selection)
         assert error.value.code == 503
     finally:
         server.shutdown()
@@ -472,6 +537,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
         pytest.skip("Chromium is not installed")
     monkeypatch.setattr(WebApp, "getStationCoordinates", lambda names: {"AA0001": (10., 20.)})
     monkeypatch.setattr(WebApp, "_world_coastline_segments", lambda: [[[-180, 0], [180, 0]]])
+    monkeypatch.setattr(WebApp, "Query", lambda *args, **kwargs: FakeQuery())
     star = {"name": "target", "ra": 20., "dec": 80., "mag": 4.,
             "period_days": None, "period_source": None}
     cache = tmp_path / "cache"
@@ -709,14 +775,63 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                   if (current.getElementById('station-map-status').textContent !== 'Coordinates unavailable: BB0001') {
                     document.getElementById('result').textContent = 'FAIL: station map'; return;
                   }
-                  current.querySelector('#page-nav a[href="/sky"]').click();
-                  const returnTimer = setInterval(() => {
-                  const restored = frame.contentDocument;
-                  if (frame.contentWindow.location.pathname !== '/sky' ||
-                      frame.contentWindow.location.search || !restored.getElementById('map-view') ||
-                      restored.getElementById('map-view').hidden) return;
-                  clearInterval(returnTimer);
-                  document.getElementById('result').textContent = 'PASS';
+                  const mapContext = current.getElementById('station-map').getContext('2d');
+                  const mapText = mapContext.fillText, mapArc = mapContext.arc, mapLabels = [], mapDots = [];
+                  mapContext.fillText = function(text, ...args) {
+                    mapLabels.push(text); return mapText.call(this, text, ...args);
+                  };
+                  mapContext.arc = function(...args) { mapDots.push(args); return mapArc.call(this, ...args); };
+                  curveWin.eval('drawStationMap()');
+                  const checks = current.querySelectorAll('#station-table input[type=checkbox]');
+                  const button = current.getElementById('plot-stations');
+                  button.click();
+                  if (mapLabels.length || mapDots.length !== 1 || checks.length !== 2 ||
+                      !current.getElementById('individual-status').textContent.includes('Select at least one')) {
+                    document.getElementById('result').textContent = 'FAIL: selection or map labels'; return;
+                  }
+                  checks.forEach(input => { input.checked = true; input.dispatchEvent(new Event('change', {bubbles: true})); });
+                  button.click();
+                  const individualTimer = setInterval(() => {
+                    if (current.getElementById('individual-status').textContent === 'Loading individual light curves\\u2026') return;
+                    clearInterval(individualTimer);
+                    const individual = current.getElementById('individual-view');
+                    const legend = current.getElementById('individual-legend');
+                    const series = curveWin.eval('individualCurves');
+                    if (individual.hidden || !series || series.stations.length !== 2 ||
+                        legend.children.length !== 2 || legend.children[0].textContent.trim() !== 'AA0001' ||
+                        legend.children[1].textContent.trim() !== 'BB0001') {
+                      document.getElementById('result').textContent = 'FAIL: individual curves ' +
+                        current.getElementById('individual-status').textContent; return;
+                    }
+                    const ctx = current.getElementById('individual-chart').getContext('2d');
+                    const text = ctx.fillText, arc = ctx.arc, texts = [], colors = [];
+                    ctx.fillText = function(value, ...args) { texts.push(value); return text.call(this, value, ...args); };
+                    ctx.arc = function(...args) { colors.push(this.fillStyle); return arc.call(this, ...args); };
+                    curveWin.eval('drawIndividualCurves()');
+                    if (!texts.includes('Julian date') || !texts.includes('Catalogue-referenced magnitude') ||
+                        !colors.includes('#0072b2') || !colors.includes('#d55e00')) {
+                      document.getElementById('result').textContent = 'FAIL: individual chart'; return;
+                    }
+                    curveWin.eval(`window.pendingStationResponse = null;
+                      json = () => new Promise(resolve => { window.pendingStationResponse = resolve; });`);
+                    button.click();
+                    checks[0].checked = false;
+                    checks[0].dispatchEvent(new Event('change', {bubbles: true}));
+                    curveWin.pendingStationResponse(series);
+                    setTimeout(() => {
+                      if (!individual.hidden || current.getElementById('individual-status').textContent) {
+                        document.getElementById('result').textContent = 'FAIL: stale station response'; return;
+                      }
+                      current.querySelector('#page-nav a[href="/sky"]').click();
+                      const returnTimer = setInterval(() => {
+                        const restored = frame.contentDocument;
+                        if (frame.contentWindow.location.pathname !== '/sky' ||
+                            frame.contentWindow.location.search || !restored.getElementById('map-view') ||
+                            restored.getElementById('map-view').hidden) return;
+                        clearInterval(returnTimer);
+                        document.getElementById('result').textContent = 'PASS';
+                      }, 50);
+                    }, 0);
                   }, 50);
                 }, 50);
               }, 50);

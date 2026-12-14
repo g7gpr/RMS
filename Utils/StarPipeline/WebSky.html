@@ -68,8 +68,16 @@ th:first-child, td:first-child { text-align: left; }
   <h2 id="bin-title"></h2>
   <p>Error bars are standard errors of each station's mean in this bin.</p>
   <canvas id="station-chart" aria-label="Contributing station means and error bars"></canvas>
-  <table><thead><tr><th>Station</th><th>Mean magnitude</th><th>Standard error</th><th>Observations</th></tr></thead>
+  <table><thead><tr><th>Station</th><th>Mean magnitude</th><th>Standard error</th><th>Observations</th><th>Individual light curve</th></tr></thead>
   <tbody id="station-table"></tbody></table>
+  <button id="plot-stations" type="button">Plot selected stations</button>
+  <p id="individual-status" role="status"></p>
+  <div id="individual-view" hidden>
+    <h3>Individual unfolded light curves</h3>
+    <p>Equal-width Julian-date bins; error bars are standard errors of each mean.</p>
+    <canvas id="individual-chart" aria-label="Individual unfolded station light curves"></canvas>
+    <div id="individual-legend"></div>
+  </div>
   <h3>Contributing station locations</h3>
   <p id="station-map-status" role="status"></p>
   <canvas id="station-map" aria-label="Map of contributing stations"></canvas>
@@ -80,6 +88,7 @@ const $ = id => document.getElementById(id);
 if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
 let stars = [], curve = null, catalogMagnitude = null, prediction = null, selectedBin = null, points = [];
 let stationMap = null;
+let individualCurves = null, individualRequest = 0;
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
 const skyPointers = new Map();
 let pointerPosition = null;
@@ -369,6 +378,8 @@ function drawCurve() {
 }
 function showBin(bin) {
   selectedBin = bin; $('curve-view').hidden = true; $('bin-view').hidden = false;
+  individualRequest++; individualCurves = null;
+  $('individual-view').hidden = true; $('individual-status').textContent = '';
   $('bin-title').textContent = `Bin ${bin.index + 1}: ${curve.period_days ? 'phase' : 'JD'} ${bin.x.toFixed(5)}; mean ${fmt(bin.mean + catalogMagnitude)} ± ${fmt(bin.error)} (${bin.count} observations)`;
   const body = $('station-table'); body.replaceChildren();
   bin.stations.forEach(station => {
@@ -376,6 +387,10 @@ function showBin(bin) {
     [station.station, fmt(station.mean + catalogMagnitude), fmt(station.error), String(station.count)].forEach(value => {
       row.insertCell().textContent = value;
     });
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox'; checkbox.value = station.station;
+    checkbox.setAttribute('aria-label', `Individual light curve for ${station.station}`);
+    row.insertCell().append(checkbox);
   });
   drawStationChart();
   stationMap = null;
@@ -409,12 +424,95 @@ function drawStationMap() {
     });
   }
   ctx.stroke();
-  ctx.fillStyle = '#2466a5'; ctx.font = '12px system-ui';
-  for (const [name, [lat, lon]] of Object.entries(stationMap.coordinates)) {
+  ctx.fillStyle = '#2466a5';
+  for (const [lat, lon] of Object.values(stationMap.coordinates)) {
     ctx.beginPath(); ctx.arc(x(lon), y(lat), 3, 0, 2 * Math.PI); ctx.fill();
-    ctx.fillText(name, x(lon) + 5, y(lat) - 5);
   }
 }
+const stationColors = ['#0072b2', '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#6a3d9a', '#333333'];
+const stationColor = index => stationColors[index] || `hsl(${(index * 137.508) % 360}, 70%, 38%)`;
+function drawIndividualCurves() {
+  if (!individualCurves || $('individual-view').hidden) return;
+  const [ctx, w, h] = setup($('individual-chart'));
+  const all = individualCurves.stations.flatMap(station => station.bins);
+  if (!all.length) return;
+  const catalogMagnitude = individualCurves.catalog_magnitude;
+  let xmin = Infinity, xmax = -Infinity, ymin = catalogMagnitude, ymax = catalogMagnitude;
+  for (const bin of all) {
+    xmin = Math.min(xmin, bin.x); xmax = Math.max(xmax, bin.x);
+    ymin = Math.min(ymin, bin.mean + catalogMagnitude - (bin.error || 0));
+    ymax = Math.max(ymax, bin.mean + catalogMagnitude + (bin.error || 0));
+  }
+  if (xmin === xmax) { xmin -= .5; xmax += .5; }
+  if (ymin === ymax) { ymin -= .01; ymax += .01; }
+  const pad = (ymax - ymin) * .1; ymin -= pad; ymax += pad;
+  ctx.font = '12px system-ui';
+  const labels = Array.from({length: 5}, (_, i) => (ymin + (ymax - ymin) * i / 4).toFixed(3));
+  const margin = {left: Math.max(80, 43 + Math.max(...labels.map(label => ctx.measureText(label).width))),
+                  right: 25, top: 25, bottom: 60};
+  const px = x => margin.left + (x - xmin) / (xmax - xmin) * (w - margin.left - margin.right);
+  const py = y => margin.top + (y - ymin) / (ymax - ymin) * (h - margin.top - margin.bottom);
+  ctx.clearRect(0, 0, w, h); ctx.strokeStyle = '#333'; ctx.fillStyle = '#333';
+  ctx.strokeRect(margin.left, margin.top, w - margin.left - margin.right, h - margin.top - margin.bottom);
+  for (let i = 0; i <= 4; i++) {
+    ctx.save(); ctx.textAlign = 'right';
+    ctx.fillText(labels[i], margin.left - 8, py(ymin + (ymax - ymin) * i / 4) + 4); ctx.restore();
+    ctx.fillText((xmin + (xmax - xmin) * i / 4).toFixed(2), px(xmin + (xmax - xmin) * i / 4) - 25, h - margin.bottom + 18);
+  }
+  ctx.fillText('Julian date', w / 2 - 30, h - 10);
+  ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
+  ctx.fillText('Catalogue-referenced magnitude', 0, 0); ctx.restore();
+  ctx.save(); ctx.strokeStyle = 'rgba(200, 0, 0, 0.4)'; ctx.setLineDash([5, 4]);
+  ctx.beginPath(); ctx.moveTo(margin.left, py(catalogMagnitude)); ctx.lineTo(w - margin.right, py(catalogMagnitude));
+  ctx.stroke(); ctx.restore();
+  individualCurves.stations.forEach((station, index) => {
+    ctx.strokeStyle = stationColor(index);
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath();
+    station.bins.forEach((bin, i) => {
+      if (i) ctx.lineTo(px(bin.x), py(bin.mean + catalogMagnitude));
+      else ctx.moveTo(px(bin.x), py(bin.mean + catalogMagnitude));
+    });
+    ctx.stroke();
+    for (const bin of station.bins) {
+      const x = px(bin.x), y = py(bin.mean + catalogMagnitude);
+      if (bin.error != null) {
+        ctx.beginPath(); ctx.moveTo(x, py(bin.mean + catalogMagnitude - bin.error));
+        ctx.lineTo(x, py(bin.mean + catalogMagnitude + bin.error)); ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, 2 * Math.PI); ctx.fill();
+    }
+  });
+}
+$('station-table').addEventListener('change', () => {
+  individualRequest++; individualCurves = null;
+  $('individual-view').hidden = true; $('individual-status').textContent = '';
+});
+$('plot-stations').onclick = async () => {
+  const stations = Array.from($('station-table').querySelectorAll('input:checked'), input => input.value);
+  if (!stations.length) { $('individual-status').textContent = 'Select at least one station.'; return; }
+  const request = ++individualRequest, bin = selectedBin;
+  $('individual-status').textContent = 'Loading individual light curves…';
+  $('individual-view').hidden = true;
+  try {
+    const result = await json('/api/sky/station-curves', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name: curve.target, bin_index: bin.index, stations})
+    });
+    if (request !== individualRequest || selectedBin !== bin || $('bin-view').hidden) return;
+    individualCurves = result;
+    const missing = result.stations.filter(item => !item.bins.length).map(item => item.station);
+    $('individual-status').textContent = missing.length ? `No matching observations: ${missing.join(', ')}` : '';
+    const legend = $('individual-legend'); legend.replaceChildren();
+    result.stations.forEach((station, index) => {
+      const item = document.createElement('span');
+      item.textContent = station.station + '  '; item.style.color = stationColor(index);
+      legend.append(item);
+    });
+    $('individual-view').hidden = false; drawIndividualCurves();
+  } catch (error) {
+    if (request === individualRequest) $('individual-status').textContent = `Individual light curves unavailable: ${error.message}`;
+  }
+};
 function drawStationChart() {
   if (!selectedBin || $('bin-view').hidden) return;
   drawPlot($('station-chart'), selectedBin.stations.map((station, x) => ({...station, x})), 'Station', true);
@@ -428,8 +526,8 @@ $('curve').addEventListener('click', e => {
   }
   if (nearest) showBin(nearest);
 });
-$('back').onclick = () => { $('bin-view').hidden = true; $('curve-view').hidden = false; drawCurve(); };
-window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); drawStationMap(); });
+$('back').onclick = () => { individualRequest++; $('bin-view').hidden = true; $('curve-view').hidden = false; drawCurve(); };
+window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); drawStationMap(); drawIndividualCurves(); });
 
 async function start() {
   const name = new URLSearchParams(location.search).get('star');
