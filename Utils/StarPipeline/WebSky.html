@@ -292,22 +292,32 @@ $('sky').addEventListener('wheel', e => {
   drawMap();
 }, {passive: false});
 
+function magnitudeAxis(maxOffset) {
+  const required = maxOffset ? maxOffset * 1.1 / 4 : 0.1;
+  const exponent = Math.floor(Math.log10(required));
+  const scale = 10 ** exponent;
+  const factor = [1, 2, 2.5, 5, 10].find(value => value * scale >= required);
+  return {step: factor * scale,
+          decimals: Math.max(0, -exponent + (factor === 2.5 ? 1 : factor === 10 ? -1 : 0))};
+}
+
 function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   const xs = data.map(d => d.x), values = data.flatMap(d =>
     [d.mean + catalogMagnitude - (d.error || 0), d.mean + catalogMagnitude + (d.error || 0)]);
   values.push(catalogMagnitude);
   if (!stationLabels && prediction) values.push(...prediction.points.map(point => point[1]));
   let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
-  let ticks;
+  let ticks, yLabels;
   if (stationLabels) {
     if (ymin === ymax) { ymin -= .01; ymax += .01; }
     const pad = (ymax - ymin) * .1; ymin -= pad; ymax += pad;
     ticks = Array.from({length: 5}, (_, i) => ymin + (ymax - ymin) * i / 4);
+    yLabels = ticks.map(y => y.toFixed(3));
   } else {
-    const steps = Math.max(1, Math.ceil(Math.max(catalogMagnitude - ymin, ymax - catalogMagnitude) * 11));
-    ymin = catalogMagnitude - steps / 10; ymax = catalogMagnitude + steps / 10;
-    ticks = Array.from({length: 2 * steps + 1}, (_, i) => catalogMagnitude + (i - steps) / 10);
-    canvas.style.height = `max(65vh, ${85 + ticks.length * 16}px)`;
+    const axis = magnitudeAxis(Math.max(catalogMagnitude - ymin, ymax - catalogMagnitude));
+    ymin = catalogMagnitude - 4 * axis.step; ymax = catalogMagnitude + 4 * axis.step;
+    ticks = Array.from({length: 9}, (_, i) => catalogMagnitude + (i - 4) * axis.step);
+    yLabels = ticks.map((_, i) => ((i - 4) * axis.step).toFixed(axis.decimals));
   }
   const [ctx, w, h] = setup(canvas), margin = {left: 80, right: 25, top: 25, bottom: 60};
   if (stationLabels) margin.bottom = 100;
@@ -316,8 +326,6 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   if (stationLabels) { xmin -= .5; xmax += .5; }
   else if (xmin === xmax) { xmin -= .5; xmax += .5; }
   ctx.font = '12px system-ui';
-  const yLabels = stationLabels ? ticks.map(y => y.toFixed(3))
-    : ticks.map((_, i) => ((i - (ticks.length - 1) / 2) / 10).toFixed(1));
   margin.left = Math.max(margin.left, 35 + Math.max(...yLabels.map(label => ctx.measureText(label).width)) + 8);
   const px = x => margin.left + (x - xmin) / (xmax - xmin) * (w - margin.left - margin.right);
   // Astronomical magnitude increases downwards.

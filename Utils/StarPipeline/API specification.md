@@ -537,9 +537,9 @@ displayed phase times its folding period. This is an approximate prediction;
 if the adopted folding period differs from GCVS, different cycles folded
 together may not share the plotted estimate.
 The main light-curve plot shows differential magnitudes relative to the
-catalogue value, with zero centred on the y-axis and labels at 0.1 magnitude
-intervals; its header retains the catalogue magnitude. The chart grows taller
-as needed to accommodate the labels. The station plots display
+catalogue value, with zero centred on the y-axis and at most nine evenly spaced
+labels using convenient magnitude intervals. Its header retains the catalogue
+magnitude. The station plots display
 catalogue-referenced apparent magnitudes: the cached target catalogue magnitude
 is added to each differential mean. Error bars are unchanged. The JSON curve
 values remain differential.

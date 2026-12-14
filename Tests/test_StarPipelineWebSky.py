@@ -758,8 +758,17 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                 const curveReference = pathSegments.find(path => path.color === 'rgba(200, 0, 0, 0.4)' &&
                   path.segments.length === 2 && path.segments[0][2] === path.segments[1][2]);
                 const zero = yTicks.find(tick => tick.value === 0);
-                const ticksCorrect = yTicks.length > 3 && yTicks.every((tick, i) =>
-                  !i || (Math.abs(tick.value - yTicks[i - 1].value - .1) < 1e-8 &&
+                const spacing = yTicks[1].value - yTicks[0].value;
+                const axisCases = curveWin.eval(`[
+                  [0, .1, 1], [.001, .0005, 4], [.3, .1, 1],
+                  [.7, .2, 1], [.9, .25, 2], [1.3, .5, 1], [30, 10, 0]
+                ].every(([offset, step, decimals]) => {
+                  const axis = magnitudeAxis(offset);
+                  return Math.abs(axis.step - step) < step * 1e-10 && axis.decimals === decimals &&
+                         axis.step * 4 >= offset * 1.1 - 1e-10;
+                })`);
+                const ticksCorrect = axisCases && yTicks.length === 9 && yTicks.every((tick, i) =>
+                  !i || (Math.abs(tick.value - yTicks[i - 1].value - spacing) < 1e-8 &&
                          tick.y - yTicks[i - 1].y >= 15)) &&
                   Math.abs(yTicks[0].value + yTicks[yTicks.length - 1].value) < 1e-8 &&
                   zero && Math.abs(zero.y - (graphBounds[0].y + graphBounds[0].height / 2)) < 1e-8 &&
@@ -768,10 +777,13 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                   graphTexts.includes('Magnitude relative to catalogue') &&
                   current.getElementById('curve-info').textContent.includes('Catalogue magnitude: 4.000') &&
                   connected && colorsCorrect && curveReference;
-                pathSegments.length = 0;
-                curveWin.eval("prediction = {name: 'test', points: [[2450000, 4], [2450001, 5]]}; drawCurve()");
+                pathSegments.length = 0; yTicks.length = 0; graphBounds.length = 0;
+                curveWin.eval("prediction = {name: 'test', points: [[2450000, 4], [2450001, 12]]}; drawCurve()");
                 const predictedLine = pathSegments.some(path => path.color === '#9467bd' &&
-                  path.segments.length === 2);
+                  path.segments.length === 2 && path.segments.every(segment =>
+                    segment[2] >= graphBounds[0].y &&
+                    segment[2] <= graphBounds[0].y + graphBounds[0].height)) &&
+                  yTicks.length === 9 && yTicks[0].value <= -8 && yTicks[8].value >= 8;
                 curveWin.eval('prediction = null; drawCurve()');
                 const point = curveWin.eval('points[0]');
                 const graphRect = graph.getBoundingClientRect();
