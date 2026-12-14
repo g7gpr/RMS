@@ -205,6 +205,47 @@ def test_force_command_line_option(tmp_path, option):
     assert manifest_path.read_bytes() != previous
 
 
+def test_star_command_line_limits_compaction_and_force(tmp_path):
+    row = [[0] * 11]
+    write_session(tmp_path, "NZ003A", "143210", row)
+    other = tmp_path / "Caph" / "NZ003A"
+    other.mkdir(parents=True)
+    source = write_session(tmp_path, "NZ003A", "143310", row)
+    source.rename(other / source.name)
+
+    compact.main(["--archive-root", str(tmp_path), "--star", "Caph", "--dry-run"])
+    assert not (tmp_path / "Caph" / ".compacted").exists()
+    compact.main(["--archive-root", str(tmp_path), "--star", "Caph"])
+    manifest_path = tmp_path / "Caph" / ".compacted" / "2026" / "manifest.json"
+    previous = manifest_path.read_bytes()
+    assert not (tmp_path / "star" / ".compacted").exists()
+    compact.main(["--archive-root", str(tmp_path), "--star", "Caph", "--force", "--dry-run"])
+    assert manifest_path.read_bytes() == previous
+    compact.main(["--archive-root", str(tmp_path), "--star", "Caph", "--force"])
+    assert manifest_path.read_bytes() != previous
+    assert not (tmp_path / "star" / ".compacted").exists()
+
+
+@pytest.mark.parametrize("star", ["", ".", "..", ".hidden", "../outside", "/tmp", "a/b", "a\0b"])
+def test_star_rejects_invalid_directory_names(tmp_path, star):
+    with pytest.raises(ValueError, match="exact, non-hidden"):
+        compact.compactArchive(tmp_path, star=star)
+
+
+def test_star_missing_or_not_directory_is_explicit(tmp_path):
+    (tmp_path / "not-a-star").write_text("data")
+    for name in ("missing", "not-a-star"):
+        with pytest.raises(FileNotFoundError, match="Star directory not found"):
+            compact.compactArchive(tmp_path, star=name)
+
+
+def test_star_name_with_spaces(tmp_path):
+    write_session(tmp_path, "NZ003A", "143210", [[0] * 11])
+    (tmp_path / "star").rename(tmp_path / "Bright Star")
+    compact.main(["--archive-root", str(tmp_path), "--star", "Bright Star"])
+    assert (tmp_path / "Bright Star" / ".compacted" / "2026" / "manifest.json").is_file()
+
+
 def test_chunk_with_no_retained_observations(tmp_path):
     source = write_session(
         tmp_path, "NZ003A", "143210",

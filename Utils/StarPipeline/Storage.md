@@ -216,6 +216,15 @@ Run a dry-run first, then execute the compactor:
 
 Use `--archive-root PATH` to select a different archive and
 `--min-new-files COUNT` to change the incremental batch threshold. Use
+`--star "Caph"` to compact only that exact star directory (quote names with
+spaces); omit it to process all stars. The option also works with `--dry-run`
+and `--force`. For example:
+
+```bash
+~/vRMS/bin/python -m Utils.StarPipeline.CompactLightCurves --star "Caph"
+```
+
+Use
 `--force` (or `-f`) to rebuild each star/year that has raw sessions, ignoring
 the threshold and any existing manifest, including an older format. Combine
 it with `--dry-run` to preview the number of source files. Rebuilds atomically

@@ -231,7 +231,7 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run, force):
         return len(pending)
 
 
-def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False):
+def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False, star=None):
     """Compact new source files by star and session-start year.
 
     The first compaction for a year includes all available source sessions.
@@ -241,6 +241,10 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False):
     are discarded from the compacted output, not from the source files.
     With ``force``, rebuild each star/year with available raw sessions, ignoring
     the existing manifest and threshold. Superseded chunks are retained for readers.
+
+    Keyword arguments:
+        star: [str or None] Exact archive directory name of one star, or None
+            to compact every star.
     """
     archive_root = Path(archive_root).expanduser()
     if not archive_root.is_dir():
@@ -248,9 +252,18 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False):
     if isinstance(min_new_files, bool) or not isinstance(min_new_files, int) or min_new_files < 1:
         raise ValueError("min_new_files must be a positive integer")
 
-    compacted_files = 0
-    star_dirs = sorted(path for path in archive_root.iterdir() if path.is_dir() and not path.name.startswith("."))
+    if star is None:
+        star_dirs = sorted(path for path in archive_root.iterdir() if path.is_dir() and not path.name.startswith("."))
+    else:
+        if (not isinstance(star, str) or not star or star.startswith(".")
+                or "/" in star or "\x00" in star):
+            raise ValueError("star must be an exact, non-hidden archive directory name")
+        star_dir = archive_root / star
+        if not star_dir.is_dir():
+            raise FileNotFoundError(f"Star directory not found in archive: {star}")
+        star_dirs = [star_dir]
 
+    compacted_files = 0
     compaction_start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     for i, star_dir in enumerate(star_dirs):
         if i > 0:
@@ -302,6 +315,10 @@ def main(argv=None):
         help="Minimum new session files per star/year before adding a chunk",
     )
     parser.add_argument(
+        "--star",
+        help="Compact only this exact star directory name (quote names containing spaces)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Report compaction work without reading or writing observation arrays",
@@ -319,6 +336,7 @@ def main(argv=None):
         min_new_files=args.min_new_files,
         dry_run=args.dry_run,
         force=args.force,
+        star=args.star,
     )
     _LOG.info("%d source session files selected for compaction", compacted_files)
 
