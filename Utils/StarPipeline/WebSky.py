@@ -254,7 +254,7 @@ def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candida
     if not references:
         raise ValueError("No reference stars with archived observations were found")
     started = time.perf_counter()
-    frame_dict = query._build_frame_dict()
+    frame_dict = query._buildFrameDict()
     elapsed = time.perf_counter() - started
     frame_count = sum(len(station_frames) for station_frames in frame_dict.values())
     print(f"{time.time()} Built frame dictionary for {query.target_name} in {elapsed:.3f} seconds; "

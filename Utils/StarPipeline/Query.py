@@ -771,7 +771,7 @@ class Query:
         return np.concatenate(arrays)
 
     @_profiledQueryMethod
-    def _build_frame_dict(self):
+    def _buildFrameDict(self):
         started = time.perf_counter()
         cached = self._frame_dict is not None
         frame_dict = self._buildFrameDictData()
