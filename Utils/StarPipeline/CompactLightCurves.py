@@ -290,7 +290,7 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False, s
                     continue
                 year, _ = _session_metadata(filename)
                 by_year.setdefault(year, []).append((source_id, filename))
-        for year, source_files in tqdm.tqdm(sorted(by_year.items()), desc=f"Processing source files for {star_dir.name}"):
+        for year, source_files in sorted(by_year.items()):
             compacted_files += _compact_year(
                 star_dir,
                 year,
