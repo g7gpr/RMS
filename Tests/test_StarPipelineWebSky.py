@@ -369,6 +369,46 @@ def test_json_gzip_http_responses(tmp_path):
         server.server_close()
 
 
+def test_local_debug_authentication_bypass(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("STARPIPELINE_WEB_USERNAME", raising=False)
+    monkeypatch.delenv("STARPIPELINE_WEB_PASSWORD", raising=False)
+    with pytest.raises(SystemExit) as error:
+        WebApp.main(["--debug-no-auth", "--host", "0.0.0.0"])
+    assert error.value.code == 2
+    assert "requires --host 127.0.0.1" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        WebApp.main([])
+    assert error.value.code == 2
+    assert "STARPIPELINE_WEB_USERNAME" in capsys.readouterr().err
+
+    cache = tmp_path / "cache"
+    WebSkyCache.writeJson(cache / "index.json", {
+        "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": []
+    })
+    handler = WebApp.create_handler(catalog(), tmp_path, tmp_path / "output", "", "", cache,
+                                    debug_no_auth=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    base = "http://127.0.0.1:{}".format(server.server_port)
+    try:
+        with urlopen(base + "/api/sky/stars", timeout=5) as response:
+            assert json.load(response)["stars"] == []
+        body = json.dumps({"name": "missing"}).encode()
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(base + "/api/sky/query", data=body,
+                           headers={"Content-Type": "application/json"}), timeout=5)
+        assert error.value.code == 400
+        server.server_address = ("0.0.0.0", server.server_port)
+        with pytest.raises(HTTPError) as error:
+            urlopen(base + "/api/sky/stars", timeout=5)
+        assert error.value.code == 401
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
     star = {"name": "target", "ra": 10., "dec": 0., "mag": 4.,
             "period_days": None, "period_source": None}
@@ -898,15 +938,16 @@ def test_worker_rebuilds_changed_target_reference_and_metadata(tmp_path, monkeyp
                 "reference_candidates_checked": [candidate[0] for candidate in kwargs["candidates"]]}
 
     monkeypatch.setattr(BuildWebSky, "binnedLightCurve", build)
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (2, 0)
     assert len(WebSkyCache.readIndex(cache, root)["stars"]) == 2
-    assert not WebSkyCache.curvePath(cache, "reference").exists()
+    assert WebSkyCache.curvePath(cache, "reference").exists()
+    assert calls == [1., None]
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     (root / "reference" / "AA0001" / "session.npy").write_bytes(b"new observation")
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (2, 0)
     stars[0]["period_days"] = 2.
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
-    assert len(calls) == 3
+    assert len(calls) == 5
     assert WebSkyCache.readCurve(cache, "target")["curve"]["period_source"] == "test"
     stars[1]["period_days"] = 3.
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
@@ -939,17 +980,21 @@ def test_worker_forces_selected_star_without_restricting_reference_index(tmp_pat
 
     monkeypatch.setattr(BuildWebSky, "_referenceCandidates", candidates)
     monkeypatch.setattr(BuildWebSky, "binnedLightCurve", build)
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (2, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="target") == (1, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="reference") == (1, 0)
-    assert builds == [("target", 1., 100, {"target", "reference"})] * 2 + [
-        ("reference", None, 1000, {"target", "reference"})]
+    assert builds == [
+        ("target", 1., 100, {"target", "reference"}),
+        ("reference", None, 1000, {"target", "reference"}),
+        ("target", 1., 100, {"target", "reference"}),
+        ("reference", None, 1000, {"target", "reference"}),
+    ]
     assert all(names == {"target", "reference"} for names in candidate_indexes)
     assert len(WebSkyCache.readIndex(cache, root)["stars"]) == 2
     assert WebSkyCache.readCurve(cache, "reference")["curve"]["period_source"] is None
     with pytest.raises(ValueError, match="Star is not in the sky index"):
         BuildWebSky.buildPass(catalog(), root, cache, [], star_name="../missing")
-    assert len(builds) == 3
+    assert len(builds) == 4
 
 
 def test_worker_star_command_line_forwards_selection(tmp_path, monkeypatch):
@@ -978,7 +1023,7 @@ def test_worker_tracks_only_candidates_that_can_affect_selection(tmp_path, monke
     for name in names:
         (root / name).mkdir()
         (root / name / "session.npy").write_bytes(b"old")
-    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars[:1])
     monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
     candidate_names = names[1:]
     candidate_calls = []

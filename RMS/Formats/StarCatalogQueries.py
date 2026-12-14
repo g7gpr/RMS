@@ -217,7 +217,7 @@ class Catalog:
             ra_col: Optional, default 0 - array column with ra data in degrees.
             dec_col: Optional, default 1 - array column with dec data in degrees.
             mag_col: Optional, default 2 - array column of magnitude data.
-            name_col: Optional, default 3 - array column of star names.
+
 
         """
 

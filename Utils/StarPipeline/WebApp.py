@@ -586,7 +586,8 @@ def _reference_options(query, catalog):
     return [by_name[name] for name in names if name in by_name]
 
 
-def create_handler(catalog, archive_path, output_dir, username, password, sky_cache_dir=DEFAULT_CACHE_DIR):
+def create_handler(catalog, archive_path, output_dir, username, password, sky_cache_dir=DEFAULT_CACHE_DIR,
+                   debug_no_auth=False):
     """Create an authenticated handler bound to a catalogue and archive config.
 
     Arguments:
@@ -598,6 +599,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
 
     Keyword arguments:
         sky_cache_dir: [str or Path] Directory populated by the sky worker.
+        debug_no_auth: [bool] Disable authentication on a loopback-bound server only.
 
     Return:
         [type] A ``BaseHTTPRequestHandler`` subclass for the configured app.
@@ -636,7 +638,10 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
 
         def _require_authentication(self):
             """Send a Basic challenge when the request lacks valid credentials."""
-            if self._authorized():
+            if debug_no_auth:
+                if self.server.server_address[0] == "127.0.0.1":
+                    return True
+            elif self._authorized():
                 return True
             self._send_json(401, {"error": "Authentication required"},
                             challenge=True)
@@ -1373,16 +1378,20 @@ def main(argv=None):
         help="Bind address (defaults to localhost for internal use).",
     )
     parser.add_argument("--port", type=int, default=8080, help="HTTP port.")
+    parser.add_argument("--debug-no-auth", action="store_true",
+                        help="Disable authentication for local debugging (127.0.0.1 only).")
     args = parser.parse_args(argv)
 
     username = os.environ.get("STARPIPELINE_WEB_USERNAME")
     password = os.environ.get("STARPIPELINE_WEB_PASSWORD")
-    if not username or not password:
+    if args.debug_no_auth and args.host != "127.0.0.1":
+        parser.error("--debug-no-auth requires --host 127.0.0.1")
+    if not args.debug_no_auth and (not username or not password):
         parser.error(
             "Set STARPIPELINE_WEB_USERNAME and STARPIPELINE_WEB_PASSWORD "
             "environment variables before starting the server."
         )
-    if ":" in username:
+    if not args.debug_no_auth and ":" in username:
         parser.error("STARPIPELINE_WEB_USERNAME must not contain ':'")
 
     config_path = args.config[0] if args.config else os.path.join(os.getcwd(), ".config")
@@ -1393,8 +1402,11 @@ def main(argv=None):
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        create_handler(catalog, archive_path, output_dir, username, password, args.sky_cache_dir),
+        create_handler(catalog, archive_path, output_dir, username or "", password or "", args.sky_cache_dir,
+                       debug_no_auth=args.debug_no_auth),
     )
+    if args.debug_no_auth:
+        print("WARNING: Authentication disabled for local debugging.")
     print("StarPipeline web app listening on http://{}:{}".format(*server.server_address))
     try:
         server.serve_forever()

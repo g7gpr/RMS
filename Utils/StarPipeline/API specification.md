@@ -460,10 +460,9 @@ The worker and server must use the same archive and cache. The default cache is
 continuously, waiting `--interval` seconds (default 300) after each complete
 pass; `--once` runs one pass. The initial build of a large archive can take a
 long time. It publishes the star index first and each curve as it completes.
-Temporarily, the worker builds curves only for stars with known periods; all
-archived stars remain eligible as comparison stars. Existing
-cached curves for stars without periods are left untouched and remain viewable,
-but are not refreshed.
+The worker builds curves for every indexed archive star; stars without a known
+period receive unfolded curves. All indexed stars remain eligible as
+comparison stars.
 Use `--star "star name" --once` to force a rebuild of one exact indexed star,
 even when its cache is current or it has no known period (in which case its
 curve is unfolded). The full index remains available for reference selection.
@@ -557,6 +556,11 @@ using the two environment variables shown above. The browser prompts for
 credentials. Basic authentication does not encrypt credentials or traffic;
 use it only over a trusted VPN, or put the app behind HTTPS. Do not bind
 publicly without additional operational protections.
+
+For local debugging only, `WebApp.py --debug-no-auth` bypasses authentication
+and does not require the credential environment variables. This switch requires
+binding to `127.0.0.1` and allows any local process to access the application;
+do not expose it through a network proxy or tunnel.
 
 ## Current limitations
 

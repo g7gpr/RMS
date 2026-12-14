@@ -60,7 +60,7 @@ def _starFingerprint(star_dir):
 
 
 def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
-    """ Refresh the sky index and build missing or changed known-period curves.
+    """ Refresh the sky index and build missing or changed curves.
 
     Arguments:
         catalog: [Catalog] Loaded star catalogue.
@@ -83,8 +83,7 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
     by_name = {star["name"]: star for star in stars}
     if star_name is not None and star_name not in by_name:
         raise ValueError("Star is not in the sky index: {}".format(star_name))
-    selected_stars = ([by_name[star_name]] if star_name is not None
-                      else [star for star in stars if star["period_days"] is not None])
+    selected_stars = [by_name[star_name]] if star_name is not None else stars
     writeJson(cache_dir / "index.json", {
         "version": CACHE_VERSION, "archive": str(archive_path), "stars": stars,
     })
