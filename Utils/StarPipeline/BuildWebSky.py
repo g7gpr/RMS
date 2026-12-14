@@ -109,10 +109,11 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
                 pass
             except (ValueError, json.JSONDecodeError) as error:
                 log.warning("Ignoring invalid cache entry for %s: %s", name, error)
-            print(f"{time.time()} Starting query at ra={star['ra']:.3f}, dec={star['dec']:.3f}")
+
+            #print(f"{time.time()} Starting query at ra={star['ra']:.3f}, dec={star['dec']:.3f}")
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
-            print(f"{time.time()} Finding candidates for {name}")
+            #print(f"{time.time()} Finding candidates for {name}")
             candidates = _referenceCandidates(query, by_name)
             candidate_names = [candidate[0] for candidate in candidates]
 
@@ -133,13 +134,13 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
                         and (not exhausted or len(candidate_names) == len(checked))
                         and previous.get("signature") == signature(checked)):
                     continue
-            print(f"{time.time()} Starting binned light curve computation for {name} with period {star['period_days']} days")
+            #print(f"{time.time()} Starting binned light curve computation for {name} with period {star['period_days']} days")
             curve = binnedLightCurve(query, star["period_days"],
                                        bins=100 if star["period_days"] else 1000,
                                        archived_names=by_name, candidates=candidates)
             checked = curve.pop("reference_candidates_checked")
             curve["period_source"] = star["period_source"]
-            print(f"{time.time()} Starting writeJson for {name}")
+            #print(f"{time.time()} Starting writeJson for {name}")
             writeJson(curvePath(cache_dir, name), {
                 "version": CACHE_VERSION, "name": name, "signature": signature(checked),
                 "archive": str(archive_path), "star": star, "curve": curve,
