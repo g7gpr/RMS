@@ -18,8 +18,16 @@ _SHARE = Path(__file__).resolve().parents[2] / "share"
 FOLDED_PERIODS = 3
 
 
-def constellation_lines(lines_path=None, boundaries_path=None):
-    """Load constellation segments in degrees from the shared RMS catalogues."""
+def constellationLines(lines_path=None, boundaries_path=None):
+    """ Load constellation figure and boundary segments in degrees.
+
+    Keyword arguments:
+        lines_path: [str or Path or None] Figure catalogue path, or the shared default.
+        boundaries_path: [str or Path or None] Boundary catalogue path, or the shared default.
+
+    Return:
+        [dict] Figure and boundary segments under ``lines`` and ``boundaries``.
+    """
     lines_path = lines_path or _SHARE / "constellation_lines.csv"
     boundaries_path = boundaries_path or _SHARE / "constellation_boundaries_J2000.dat"
     with open(lines_path, encoding="utf-8", newline="") as file:
@@ -37,24 +45,53 @@ def constellation_lines(lines_path=None, boundaries_path=None):
 
 
 def _vectors(ra, dec):
+    """ Convert arrays of sky coordinates in degrees to unit vectors.
+
+    Arguments:
+        ra: [array] Right ascensions in degrees.
+        dec: [array] Declinations in degrees.
+
+    Return:
+        [ndarray] Unit vectors, one row per coordinate.
+    """
     ra, dec = np.radians(ra), np.radians(dec)
     return np.column_stack((np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)))
 
 
-def _catalog_name(name):
+def _catalogName(name):
+    """ Decode and strip a catalogue star name.
+
+    Arguments:
+        name: [str or bytes] Catalogue name.
+
+    Return:
+        [str] Normalized name.
+    """
     if isinstance(name, (bytes, np.bytes_)):
         return name.decode("utf-8", errors="replace").strip()
     return str(name).strip()
 
 
-def sky_stars(catalog, archive_path, variable_stars, gcvs=None):
-    """Match archive directory names to catalogue positions and known periods."""
+def skyStars(catalog, archive_path, variable_stars, gcvs=None):
+    """ Match archive directory names to catalogue positions and known periods.
+
+    Arguments:
+        catalog: [Catalog] Star catalogue and spatial index.
+        archive_path: [str or Path] Root of the per-star observation archive.
+        variable_stars: [list] Variable-star metadata from the CSV catalogue.
+
+    Keyword arguments:
+        gcvs: [GCVS or None] Variable-star catalogue, loaded by default.
+
+    Return:
+        [list] Archived catalogue stars with coordinates, magnitude and period metadata.
+    """
     with os.scandir(Path(archive_path).expanduser()) as entries:
         names = {entry.name for entry in entries if not entry.name.startswith(".") and entry.is_dir()}
 
     stars = {}
     for index, name in enumerate(catalog.names):
-        name = _catalog_name(name)
+        name = _catalogName(name)
         if name not in names or name in stars:
             continue
         row = catalog.cat[index]
@@ -89,7 +126,7 @@ def sky_stars(catalog, archive_path, variable_stars, gcvs=None):
             for entry, distance, index in zip(batch, distances, indices):
                 if not math.isfinite(float(distance)):
                     continue
-                name = _catalog_name(catalog.names[index])
+                name = _catalogName(catalog.names[index])
                 if name in stars and (name not in best or distance < best[name][0]):
                     best[name] = (float(distance), entry)
         for name, (_, entry) in best.items():
@@ -99,6 +136,14 @@ def sky_stars(catalog, archive_path, variable_stars, gcvs=None):
 
 
 def _statistics(values):
+    """ Calculate the mean, standard error and count of observations.
+
+    Arguments:
+        values: [array] Observation values.
+
+    Return:
+        [dict] Mean, count and standard error; the latter is None for one value.
+    """
     count = len(values)
     return {
         "mean": float(np.mean(values)),
@@ -107,8 +152,16 @@ def _statistics(values):
     }
 
 
-def _reference_candidates(query, archived_names):
-    """Return all eligible archived comparison candidates, nearest first."""
+def _referenceCandidates(query, archived_names):
+    """ Find eligible archived comparison candidates, nearest first.
+
+    Arguments:
+        query: [Query] Target query and catalogue.
+        archived_names: [collection] Names present in the archive.
+
+    Return:
+        [list] Catalogue candidate tuples within the radius and magnitude limits.
+    """
     candidates = query.catalog.queryRaDec(
         query.target_ra, query.target_dec, radius_deg=10.0,
         n_brightest=len(query.catalog.names),
@@ -121,17 +174,28 @@ def _reference_candidates(query, archived_names):
     )
 
 
-def _select_references(query, archived_names, candidates=None):
-    """Choose nearby archived references with at least one coincident frame."""
+def _selectReferences(query, archived_names, candidates=None):
+    """ Select up to five nearby references with at least one coincident frame.
+
+    Arguments:
+        query: [Query] Target query.
+        archived_names: [collection] Names present in the archive.
+
+    Keyword arguments:
+        candidates: [list or None] Precomputed candidates in selection order.
+
+    Return:
+        [tuple] Selected names, target observations and names of candidates checked.
+    """
     target = query.rawLightCurve()
     if not len(target):
         raise ValueError("No target observations are available")
     target_frames = set(zip(target["jd"], target["station"]))
     stations = set(target["station"])
 
-    print(f"{time.time()} Starting _reference_candidates for {len(archived_names)} archived names")
+    print(f"{time.time()} Starting _referenceCandidates for {len(archived_names)} archived names")
     if candidates is None:
-        candidates = _reference_candidates(query, archived_names)
+        candidates = _referenceCandidates(query, archived_names)
     references = []
     checked = []
     print(f"{time.time()} Starting to iterate over {len(candidates)} candidates")
@@ -149,11 +213,24 @@ def _select_references(query, archived_names, candidates=None):
     return references, target, checked
 
 
-def binned_light_curve(query, period_days, bins=1000, archived_names=None, candidates=None):
-    """Calculate station-resolved bins, using three distinct folded periods."""
+def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candidates=None):
+    """ Calculate station-resolved bins over three distinct folded periods.
+
+    Arguments:
+        query: [Query] Target query and observation archive.
+        period_days: [float or None] Folding period in days, or None for a time plot.
+
+    Keyword arguments:
+        bins: [int] Number of bins per period, or across the unfolded time range.
+        archived_names: [collection or None] Archived names for coincident reference selection.
+        candidates: [list or None] Precomputed reference candidates in selection order.
+
+    Return:
+        [dict] Binned differential means, errors, station contributions and plot metadata.
+    """
     if archived_names is not None:
         print(f"{time.time()} Selecting reference stars for {query.target_name}")
-        references, target_observations, checked = _select_references(query, archived_names, candidates)
+        references, target_observations, checked = _selectReferences(query, archived_names, candidates)
     else:
         print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references = query.selectReferenceStars(min_observations=1, n_references=5)

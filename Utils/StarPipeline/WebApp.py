@@ -46,8 +46,8 @@ from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
 from Utils.StarPipeline.Query import Query
-from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellation_lines
-from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, read_curve, read_index
+from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellationLines
+from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, readCurve, readIndex
 
 
 _PLOT_LOCK = threading.Lock()
@@ -673,7 +673,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                 try:
                     with constellation_lock:
                         if constellations is None:
-                            constellations = constellation_lines()
+                            constellations = constellationLines()
                     self._send_json(200, constellations)
                 except (OSError, ValueError) as error:
                     self._send_json(500, {"error": "Constellation data unavailable: {}".format(error)})
@@ -691,7 +691,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
 
             if parsed_path.path == "/api/sky/stars":
                 try:
-                    self._send_json(200, {"stars": read_index(sky_cache_dir, archive_path)["stars"]})
+                    self._send_json(200, {"stars": readIndex(sky_cache_dir, archive_path)["stars"]})
                 except (OSError, ValueError, KeyError) as error:
                     self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
                 return
@@ -809,7 +809,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                 if parsed_path.path == "/api/sky/query":
                     name = data.get("name")
                     try:
-                        index = read_index(sky_cache_dir, archive_path)
+                        index = readIndex(sky_cache_dir, archive_path)
                     except (OSError, ValueError, KeyError) as error:
                         self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
                         return
@@ -817,7 +817,7 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     if not isinstance(name, str) or star is None:
                         raise ValueError("Star is not in the sky index")
                     try:
-                        entry = read_curve(sky_cache_dir, name)
+                        entry = readCurve(sky_cache_dir, name)
                     except FileNotFoundError:
                         self._send_json(503, {"error": "Light curve has not been built yet"})
                         return

@@ -17,9 +17,9 @@ from Tests.test_AltAzTransforms import test_xy_enu_round_trip
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.WebApp import _load_variable_stars
-from Utils.StarPipeline.WebSky import FOLDED_PERIODS, _reference_candidates, binned_light_curve, sky_stars
+from Utils.StarPipeline.WebSky import FOLDED_PERIODS, _referenceCandidates, binnedLightCurve, skyStars
 from Utils.StarPipeline.WebSkyCache import (
-    CACHE_VERSION, DEFAULT_CACHE_DIR, curve_path, read_curve, write_json,
+    CACHE_VERSION, DEFAULT_CACHE_DIR, curvePath, readCurve, writeJson,
 )
 
 
@@ -27,8 +27,15 @@ log = logging.getLogger(__name__)
 SIGNATURE_VERSION = 2
 
 
-def _star_fingerprint(star_dir):
-    """Fingerprint raw sessions and compaction files without reading their contents."""
+def _starFingerprint(star_dir):
+    """ Fingerprint raw sessions and compaction files without reading their contents.
+
+    Arguments:
+        star_dir: [Path] Star's archive directory.
+
+    Return:
+        [str] SHA-256 digest of relevant file paths and metadata.
+    """
     if not star_dir.is_dir():
         raise FileNotFoundError("Archived star directory missing: {}".format(star_dir))
     digest = hashlib.sha256()
@@ -52,23 +59,33 @@ def _star_fingerprint(star_dir):
     return digest.hexdigest()
 
 
-def build_pass(catalog, archive_path, cache_dir, variable_stars):
-    """Refresh the sky index and build missing or changed known-period curves."""
+def buildPass(catalog, archive_path, cache_dir, variable_stars):
+    """ Refresh the sky index and build missing or changed known-period curves.
+
+    Arguments:
+        catalog: [Catalog] Loaded star catalogue.
+        archive_path: [str or Path] Observation archive root.
+        cache_dir: [str or Path] Sky cache root.
+        variable_stars: [list] Variable-star metadata from the CSV catalogue.
+
+    Return:
+        [tuple] Numbers of successfully built and failed curves.
+    """
     archive_path = Path(archive_path).expanduser().resolve()
     if not archive_path.is_dir():
         raise NotADirectoryError("Light-curve archive not found: {}".format(archive_path))
     cache_dir = Path(cache_dir).expanduser()
-    stars = sky_stars(catalog, archive_path, variable_stars)
+    stars = skyStars(catalog, archive_path, variable_stars)
     by_name = {star["name"]: star for star in stars}
     period_stars = [star for star in stars if star["period_days"] is not None]
-    write_json(cache_dir / "index.json", {
+    writeJson(cache_dir / "index.json", {
         "version": CACHE_VERSION, "archive": str(archive_path), "stars": stars,
     })
     fingerprints = {}
 
     def fingerprint(name):
         if name not in fingerprints:
-            fingerprints[name] = _star_fingerprint(archive_path / name)
+            fingerprints[name] = _starFingerprint(archive_path / name)
         return fingerprints[name]
 
     built = 0
@@ -87,7 +104,7 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
         previous = None
         try:
             try:
-                previous = read_curve(cache_dir, name)
+                previous = readCurve(cache_dir, name)
             except FileNotFoundError:
                 pass
             except (ValueError, json.JSONDecodeError) as error:
@@ -96,7 +113,7 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
             print(f"{time.time()} Finding candidates for {name}")
-            candidates = _reference_candidates(query, by_name)
+            candidates = _referenceCandidates(query, by_name)
             candidate_names = [candidate[0] for candidate in candidates]
 
             def signature(checked):
@@ -117,13 +134,13 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                         and previous.get("signature") == signature(checked)):
                     continue
             print(f"{time.time()} Starting binned light curve computation for {name} with period {star['period_days']} days")
-            curve = binned_light_curve(query, star["period_days"],
+            curve = binnedLightCurve(query, star["period_days"],
                                        bins=100 if star["period_days"] else 1000,
                                        archived_names=by_name, candidates=candidates)
             checked = curve.pop("reference_candidates_checked")
             curve["period_source"] = star["period_source"]
-            print(f"{time.time()} Starting write_json for {name}")
-            write_json(curve_path(cache_dir, name), {
+            print(f"{time.time()} Starting writeJson for {name}")
+            writeJson(curvePath(cache_dir, name), {
                 "version": CACHE_VERSION, "name": name, "signature": signature(checked),
                 "archive": str(archive_path), "star": star, "curve": curve,
                 "reference_candidates_checked": checked,
@@ -141,13 +158,21 @@ def build_pass(catalog, archive_path, cache_dir, variable_stars):
                 entry["curve"] = previous["curve"]
                 entry["built_at"] = previous.get("built_at")
                 entry["star"] = previous.get("star")
-            write_json(curve_path(cache_dir, name), entry)
+            writeJson(curvePath(cache_dir, name), entry)
     log.info("Pass complete: %d known-period stars (%d indexed), %d built, %d failed",
              len(period_stars), len(stars), built, failed)
     return built, failed
 
 
 def main(argv=None):
+    """ Run the continuously refreshing sky cache worker.
+
+    Keyword arguments:
+        argv: [list or None] Command-line arguments, or None to use sys.argv.
+
+    Return:
+        [int] Exit status when running a single pass.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-c", "--config", default=".config", help="RMS configuration file")
     parser.add_argument("--archive-path", default=LIGHT_CURVE_TEMPLATE_PATH,
@@ -173,7 +198,7 @@ def main(argv=None):
                 variable_stars, skipped = _load_variable_stars()
                 if skipped:
                     log.warning("Skipped %d invalid variable-star CSV entries", skipped)
-                _, failed = build_pass(catalog, args.archive_path, cache_dir, variable_stars)
+                _, failed = buildPass(catalog, args.archive_path, cache_dir, variable_stars)
                 if args.once:
                     return 1 if failed else 0
             except (OSError, ValueError) as error:
