@@ -37,7 +37,7 @@ def _profiledQueryMethod(method):
     def wrapper(self, *args, **kwargs):
         depth = getattr(self, "_profile_depth", 0)
         outermost = depth == 0
-        started = self._start_profile(method.__name__) if outermost else None
+        started = self._startProfile(method.__name__) if outermost else None
         self._profile_depth = depth + 1
         try:
             return method(self, *args, **kwargs)
@@ -199,7 +199,7 @@ class Query:
         counts = self.time_profile.setdefault("counts", {})
         counts[name] = counts.get(name, 0) + int(count)
 
-    def _start_profile(self, operation):
+    def _startProfile(self, operation):
         self.time_profile = {
             "operation": operation,
             "timings": {},
