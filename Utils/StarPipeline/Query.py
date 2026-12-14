@@ -244,9 +244,7 @@ class Query:
 
         started = time.perf_counter()
         star_names = list(dict.fromkeys([self.target_name] + self.reference_names))
-        observations_by_star = {
-            name: self._get_observations(name) for name in star_names
-        }
+        observations_by_star = {name: self._getObservations(name) for name in star_names}
         total_observations = sum(map(len, observations_by_star.values()))
         self._recordProfileCount(
             "observations_available_for_sampling",
@@ -585,7 +583,7 @@ class Query:
                 )
         return sorted(files)
 
-    def _get_observations(self, star_name, stations_list=None):
+    def _getObservations(self, star_name, stations_list=None):
         sampled_observations = getattr(self, "_sampled_observations", None)
         if sampled_observations is not None:
             observations = sampled_observations.get(
@@ -807,12 +805,12 @@ class Query:
 
         for star_name in star_names:
             if target_stations is None:
-                observations = self._get_observations(star_name)
+                observations = self._getObservations(star_name)
                 target_stations = set(
                     str(station) for station in np.unique(observations["station"])
                 ) if len(observations) else set()
             else:
-                observations = self._get_observations(star_name, target_stations)
+                observations = self._getObservations(star_name, target_stations)
 
             for obs in observations:
                 jd = float(obs["jd"])
@@ -904,7 +902,7 @@ class Query:
             if abs(float(mag) - self.target_mag) > float(max_mag_difference):
                 continue
 
-            observations = self._get_observations(name)
+            observations = self._getObservations(name)
             if len(observations) >= int(min_observations):
                 candidates.append((name, float(mag)))
 
@@ -1001,7 +999,7 @@ class Query:
             [np.ndarray] Structured observations for the target in ascending
             Julian-date order.
         """
-        observations = self._get_observations(self.target_name)
+        observations = self._getObservations(self.target_name)
         if not len(observations):
             return np.empty(0, dtype=observations.dtype)
         order = np.argsort(observations["jd"])
@@ -1021,7 +1019,7 @@ class Query:
         """
         reference_curves = {}
         for star_name in self.reference_names:
-            observations = self._get_observations(star_name)
+            observations = self._getObservations(star_name)
             if len(observations):
                 order = np.argsort(observations["jd"])
                 reference_curves[star_name] = observations[order]
@@ -1055,7 +1053,7 @@ class Query:
         for name, frames in used_frames.items():
             if not frames:
                 continue
-            observations = self._get_observations(name)
+            observations = self._getObservations(name)
             mask = np.fromiter(
                 (
                     (float(obs["jd"]), str(obs["station"])) in frames
@@ -1085,13 +1083,13 @@ class Query:
         Raises:
             RuntimeError: If there are no target observations in the query.
         """
-        frame_dict = self._build_frame_dict()
+        frame_dict = self._buildFrameDict()
         metadata = self.getQueryMetadata(frame_dict, self.target_name)
 
         earliest_jd = None
         latest_jd = None
         jds = []
-        for observations in (self._get_observations(self.target_name),):
+        for observations in (self._getObservations(self.target_name),):
             if len(observations):
                 jds.extend(observations["jd"].tolist())
 

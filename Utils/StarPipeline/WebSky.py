@@ -209,13 +209,12 @@ def _selectReferences(query, archived_names, candidates=None):
         checked.append(candidate[0])
         print(f"{time.time()} Checking candidate {candidate[0]} for {query.target_name}")
         started = time.perf_counter()
-        observations = query._get_observations(candidate[0], stations)
+        observations = query._getObservations(candidate[0], stations)
         elapsed = time.perf_counter() - started
         print(f"{time.time()} Loaded {len(observations)} observations for candidate {candidate[0]} "
               f"of {query.target_name} in {elapsed:.3f} seconds")
         started = time.perf_counter()
-        matched = any((observation["jd"], observation["station"]) in target_frames
-                      for observation in observations)
+        matched = any((observation["jd"], observation["station"]) in target_frames for observation in observations)
         elapsed = time.perf_counter() - started
         print(f"{time.time()} Checked coincident frames for candidate {candidate[0]} of {query.target_name} "
               f"in {elapsed:.3f} seconds; match={matched}")
