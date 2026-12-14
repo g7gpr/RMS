@@ -9,6 +9,7 @@ body { font: 16px system-ui, sans-serif; color: #202124; margin: 1.5rem; }
 button, input { font: inherit; padding: .35rem; }
 button { cursor: pointer; }
 canvas { width: 100%; height: 65vh; min-height: 340px; border: 1px solid #aaa; display: block; }
+#station-map { height: 45vh; min-height: 250px; }
 #sky { cursor: grab; touch-action: none; background: #000; }
 #sky:active { cursor: grabbing; }
 body.map-page { margin: 0; overflow: hidden; background: #000; }
@@ -60,6 +61,7 @@ th:first-child, td:first-child { text-align: left; }
   <p>Click a plotted bin to see its contributing stations. Error bars are the standard error
   of the mean; a single observation has no estimable error bar.</p>
   <canvas id="curve" aria-label="Binned light curve"></canvas>
+  <p id="prediction-info"></p>
 </section>
 <section id="bin-view" hidden>
   <button id="back">Back to light curve</button>
@@ -68,12 +70,16 @@ th:first-child, td:first-child { text-align: left; }
   <canvas id="station-chart" aria-label="Contributing station means and error bars"></canvas>
   <table><thead><tr><th>Station</th><th>Mean magnitude</th><th>Standard error</th><th>Observations</th></tr></thead>
   <tbody id="station-table"></tbody></table>
+  <h3>Contributing station locations</h3>
+  <p id="station-map-status" role="status"></p>
+  <canvas id="station-map" aria-label="Map of contributing stations"></canvas>
 </section>
 <script src="/sky-geometry.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (!new URLSearchParams(location.search).get('star')) document.body.classList.add('map-page');
-let stars = [], curve = null, catalogMagnitude = null, selectedBin = null, points = [];
+let stars = [], curve = null, catalogMagnitude = null, prediction = null, selectedBin = null, points = [];
+let stationMap = null;
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
 const skyPointers = new Map();
 let pointerPosition = null;
@@ -283,7 +289,8 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.clearRect(0, 0, w, h);
   const xs = data.map(d => d.x), values = data.flatMap(d =>
     [d.mean + catalogMagnitude - (d.error || 0), d.mean + catalogMagnitude + (d.error || 0)]);
-  if (stationLabels) values.push(catalogMagnitude);
+  values.push(catalogMagnitude);
+  if (!stationLabels && prediction) values.push(...prediction.points.map(point => point[1]));
   let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
   if (limits) { xmin = limits[0]; xmax = limits[1]; }
   if (stationLabels) { xmin -= .5; xmax += .5; }
@@ -318,13 +325,20 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.fillText(xLabel, w / 2 - 50, h - 10);
   ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
   ctx.fillText('Catalogue-referenced magnitude', 0, 0); ctx.restore();
-  if (stationLabels) {
+  {
     ctx.save(); ctx.strokeStyle = 'rgba(200, 0, 0, 0.4)'; ctx.setLineDash([5, 4]);
     ctx.beginPath(); ctx.moveTo(margin.left, py(catalogMagnitude));
     ctx.lineTo(w - margin.right, py(catalogMagnitude)); ctx.stroke();
     ctx.fillStyle = '#a44'; ctx.textAlign = 'left';
     ctx.fillText(`Catalogue magnitude: ${catalogMagnitude.toFixed(3)}`, margin.left, 16);
     ctx.restore();
+  }
+  if (!stationLabels && prediction) {
+    ctx.save(); ctx.strokeStyle = '#9467bd'; ctx.beginPath();
+    prediction.points.forEach(([x, y], i) => {
+      if (i) ctx.lineTo(px(x), py(y)); else ctx.moveTo(px(x), py(y));
+    });
+    ctx.stroke(); ctx.restore();
   }
   if (!stationLabels && data.length > 1) {
     ctx.strokeStyle = '#ff7f0e';
@@ -364,6 +378,42 @@ function showBin(bin) {
     });
   });
   drawStationChart();
+  stationMap = null;
+  $('station-map-status').textContent = 'Loading station map…';
+  const [ctx, w, h] = setup($('station-map')); ctx.clearRect(0, 0, w, h);
+  json('/api/sky/stations', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({stations: bin.stations.map(station => station.station)})
+  }).then(data => {
+    if (selectedBin !== bin || $('bin-view').hidden) return;
+    stationMap = data;
+    $('station-map-status').textContent = data.missing.length
+      ? `Coordinates unavailable: ${data.missing.join(', ')}` : '';
+    drawStationMap();
+  }).catch(error => {
+    if (selectedBin === bin && !$('bin-view').hidden)
+      $('station-map-status').textContent = `Station map unavailable: ${error.message}`;
+  });
+}
+function drawStationMap() {
+  if (!stationMap || $('bin-view').hidden) return;
+  const [ctx, w, h] = setup($('station-map')), pad = 25;
+  ctx.clearRect(0, 0, w, h);
+  const x = lon => pad + (lon + 180) / 360 * (w - 2 * pad);
+  const y = lat => pad + (90 - lat) / 180 * (h - 2 * pad);
+  ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.strokeRect(pad, pad, w - 2 * pad, h - 2 * pad);
+  ctx.beginPath();
+  for (const segment of stationMap.coastlines) {
+    segment.forEach(([lon, lat], index) => {
+      if (index) ctx.lineTo(x(lon), y(lat)); else ctx.moveTo(x(lon), y(lat));
+    });
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#2466a5'; ctx.font = '12px system-ui';
+  for (const [name, [lat, lon]] of Object.entries(stationMap.coordinates)) {
+    ctx.beginPath(); ctx.arc(x(lon), y(lat), 3, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText(name, x(lon) + 5, y(lat) - 5);
+  }
 }
 function drawStationChart() {
   if (!selectedBin || $('bin-view').hidden) return;
@@ -379,7 +429,7 @@ $('curve').addEventListener('click', e => {
   if (nearest) showBin(nearest);
 });
 $('back').onclick = () => { $('bin-view').hidden = true; $('curve-view').hidden = false; drawCurve(); };
-window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); });
+window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); drawStationMap(); });
 
 async function start() {
   const name = new URLSearchParams(location.search).get('star');
@@ -391,6 +441,10 @@ async function start() {
     });
     curve = result.curve;
     catalogMagnitude = result.star.mag;
+    prediction = result.prediction;
+    $('prediction-info').textContent = prediction
+      ? `Purple line: GCVS estimate (${prediction.name})`
+      : (result.prediction_warning ? `GCVS prediction unavailable: ${result.prediction_warning}` : '');
     $('curve-info').textContent = (curve.period_days
       ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
       : 'No known period; unfolded across the full observation range') +

@@ -222,15 +222,10 @@ def test_selects_references_only_with_coincident_frames():
     assert query.reference_names == []
 
 
-def test_reference_selection_and_frame_profiling_output(capsys):
-    WebSky.binnedLightCurve(FakeQuery(), 1., archived_names={"reference"})
-    output = capsys.readouterr().out
-    assert "Loaded 4 target observations for target in " in output
-    assert "Built 4 target frame keys for target in " in output
-    assert "Loaded 3 observations for candidate reference of target in " in output
-    assert "Checked coincident frames for candidate reference of target in " in output
-    assert "match=True" in output
-    assert "Matched 3 differential observations for target in " in output
+def test_reference_selection_reports_selected_and_checked():
+    curve = WebSky.binnedLightCurve(FakeQuery(), 1., archived_names={"reference"})
+    assert curve["references"] == ["reference"]
+    assert curve["reference_candidates_checked"] == ["reference"]
 
 
 def test_array_matching_matches_frame_dictionary_for_duplicate_and_missing_frames():
@@ -358,6 +353,19 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
             "period_days": None, "period_source": None}
     reference = {"name": "reference", "ra": 10., "dec": 0., "mag": 4.,
                  "period_days": None, "period_source": None}
+    calls = []
+
+    class Model:
+        def expectedMagnitude(self, ra, dec, dates):
+            calls.append((ra, dec, dates.copy()))
+            return np.full_like(dates, 4.25)
+
+        def nearestStar(self, ra, dec):
+            return SimpleNamespace(name="GCVS target")
+
+    monkeypatch.setattr(WebApp, "_default_gcvs_catalog", lambda: Model())
+    monkeypatch.setattr(WebApp, "getStationCoordinates", lambda names: {"AA0001": (10., 20.)})
+    monkeypatch.setattr(WebApp, "_world_coastline_segments", lambda: [[[-1, 0], [1, 0]]])
     cache = tmp_path / "cache"
     WebSkyCache.writeJson(cache / "index.json", {
         "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": [star, reference]
@@ -409,7 +417,29 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         assert result["curve"]["bins"][0]["stations"][0]["station"] == "AA0001"
         assert result["curve"]["bins"][0]["mean"] == pytest.approx(2.)
         assert result["star"] == star
+        assert result["prediction"] is None
         assert result["warning"] is None
+        folded = WebSky.binnedLightCurve(FakeQuery(), 2., bins=100)
+        cached = WebSkyCache.readCurve(cache, "target")
+        cached["curve"] = folded
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        predicted = request("/api/sky/query", {"name": "target"})["prediction"]
+        assert predicted["name"] == "GCVS target"
+        assert len(predicted["points"]) == 1001
+        assert predicted["points"][0] == [-1.5, 4.25]
+        assert predicted["points"][-1] == [1.5, 4.25]
+        assert calls[0][2][0] == pytest.approx(folded["epoch_jd"] - 3.)
+        def unavailable():
+            raise FileNotFoundError("missing GCVS catalogue")
+
+        monkeypatch.setattr(WebApp, "_default_gcvs_catalog", unavailable)
+        unavailable_result = request("/api/sky/query", {"name": "target"})
+        assert unavailable_result["prediction"] is None
+        assert "missing GCVS catalogue" in unavailable_result["prediction_warning"]
+        station_map = request("/api/sky/stations", {"stations": ["AA0001", "BB0001"]})
+        assert station_map["coordinates"] == {"AA0001": [10., 20.]}
+        assert station_map["missing"] == ["BB0001"]
+        assert station_map["coastlines"] == [[[-1, 0], [1, 0]]]
         cached = WebSkyCache.readCurve(cache, "target")
         cached["star"]["mag"] = 6.
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
@@ -436,10 +466,12 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         server.server_close()
 
 
-def test_sky_view_loads_in_browser(tmp_path):
+def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
     chromium = shutil.which("chromium") or shutil.which("google-chrome")
     if not chromium:
         pytest.skip("Chromium is not installed")
+    monkeypatch.setattr(WebApp, "getStationCoordinates", lambda names: {"AA0001": (10., 20.)})
+    monkeypatch.setattr(WebApp, "_world_coastline_segments", lambda: [[[-180, 0], [180, 0]]])
     star = {"name": "target", "ra": 20., "dec": 80., "mag": 4.,
             "period_days": None, "period_source": None}
     cache = tmp_path / "cache"
@@ -598,10 +630,17 @@ def test_sky_view_loads_in_browser(tmp_path):
                 const colorsCorrect = dotColors.length === plotted.length &&
                   dotColors.every(color => color === '#000000') &&
                   errorBars.length > 0 && errorBars.every(path => path.color === '#c0c0c0');
-                const plotCorrect = graphTexts.includes('4.800') && graphTexts.includes('7.200') &&
+                const curveReference = pathSegments.some(path => path.color === 'rgba(200, 0, 0, 0.4)' &&
+                  path.segments.length === 2 && path.segments[0][2] === path.segments[1][2]);
+                const plotCorrect = graphTexts.includes('3.700') && graphTexts.includes('7.300') &&
                   graphTexts.includes('Catalogue-referenced magnitude') &&
                   current.getElementById('curve-info').textContent.includes('Catalogue magnitude: 4.000') &&
-                  connected && colorsCorrect;
+                  connected && colorsCorrect && curveReference;
+                pathSegments.length = 0;
+                curveWin.eval("prediction = {name: 'test', points: [[2450000, 4], [2450001, 5]]}; drawCurve()");
+                const predictedLine = pathSegments.some(path => path.color === '#9467bd' &&
+                  path.segments.length === 2);
+                curveWin.eval('prediction = null; drawCurve()');
                 const point = curveWin.eval('points[0]');
                 const graphRect = graph.getBoundingClientRect();
                 graph.dispatchEvent(new curveWin.MouseEvent('click', {bubbles: true,
@@ -660,18 +699,25 @@ def test_sky_view_loads_in_browser(tmp_path):
                   referenceLines[0].start[1] > 25 &&
                   referenceLines[0].start[1] < current.getElementById('station-chart').getBoundingClientRect().height - 100 &&
                   chartText.includes('Catalogue magnitude: 4.000');
-                if (!plotCorrect || !binCorrect || !axisSpacing || !stationLayout || !referenceLine) {
+                if (!plotCorrect || !predictedLine || !binCorrect || !axisSpacing || !stationLayout || !referenceLine) {
                   document.getElementById('result').textContent = 'FAIL: curve ' +
                     JSON.stringify({plotCorrect, binCorrect, axisSpacing, stationLayout, bounds, dots, stationLabels}); return;
                 }
-                current.querySelector('#page-nav a[href="/sky"]').click();
-                const returnTimer = setInterval(() => {
+                const mapTimer = setInterval(() => {
+                  if (current.getElementById('station-map-status').textContent === 'Loading station map\\u2026') return;
+                  clearInterval(mapTimer);
+                  if (current.getElementById('station-map-status').textContent !== 'Coordinates unavailable: BB0001') {
+                    document.getElementById('result').textContent = 'FAIL: station map'; return;
+                  }
+                  current.querySelector('#page-nav a[href="/sky"]').click();
+                  const returnTimer = setInterval(() => {
                   const restored = frame.contentDocument;
                   if (frame.contentWindow.location.pathname !== '/sky' ||
                       frame.contentWindow.location.search || !restored.getElementById('map-view') ||
                       restored.getElementById('map-view').hidden) return;
                   clearInterval(returnTimer);
                   document.getElementById('result').textContent = 'PASS';
+                  }, 50);
                 }, 50);
               }, 50);
             }, 50);

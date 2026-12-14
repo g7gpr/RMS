@@ -40,11 +40,14 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 import RMS.ConfigReader as cr
 from RMS.Formats.StarCatalogQueries import Catalog
 from Utils.StarPipeline.Dispatcher import LIGHT_CURVE_TEMPLATE_PATH
-from Utils.StarPipeline.Plots import plotQueryLayout, plotUnfoldedDifferential
+from Utils.StarPipeline.Plots import (plotQueryLayout, plotUnfoldedDifferential,
+                                      _default_gcvs_catalog, _world_coastline_segments)
+from Utils.StarPipeline.Cache import getStationCoordinates
 from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellationLines
 from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, readCurve, readIndex
@@ -846,8 +849,34 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     warning = entry.get("error")
                     if cached_star != star and not warning:
                         warning = "Star metadata changed; a rebuild is pending"
+                    prediction = None
+                    prediction_warning = None
+                    if curve.get("period_days") is not None:
+                        try:
+                            gcvs = _default_gcvs_catalog()
+                            phase = np.linspace(curve["x_min"], curve["x_max"], 1001)
+                            dates = curve["epoch_jd"] + phase * curve["period_days"]
+                            magnitudes = gcvs.expectedMagnitude(cached_star["ra"], cached_star["dec"], dates)
+                            if not np.all(np.isfinite(magnitudes)):
+                                raise ValueError("GCVS prediction contains non-finite magnitudes")
+                            prediction = {"name": gcvs.nearestStar(cached_star["ra"], cached_star["dec"]).name,
+                                          "points": list(map(list, zip(phase.tolist(), magnitudes.tolist())))}
+                        except (OSError, LookupError, ValueError) as error:
+                            prediction_warning = str(error)
                     self._send_json(200, {"curve": curve, "star": cached_star, "warning": warning,
-                                          "built_at": entry.get("built_at")})
+                                          "built_at": entry.get("built_at"), "prediction": prediction,
+                                          "prediction_warning": prediction_warning})
+                    return
+
+                if parsed_path.path == "/api/sky/stations":
+                    names = data.get("stations")
+                    if (not isinstance(names, list) or len(names) > 1000
+                            or not all(isinstance(name, str) and name for name in names)):
+                        raise ValueError("stations must be a list of up to 1000 station names")
+                    coordinates = getStationCoordinates(names)
+                    self._send_json(200, {"coordinates": coordinates,
+                                          "missing": [name for name in names if name not in coordinates],
+                                          "coastlines": _world_coastline_segments()})
                     return
 
                 if parsed_path.path == "/api/candidates":

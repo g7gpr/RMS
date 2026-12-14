@@ -516,6 +516,14 @@ bin to see the individual station means, counts and error bars. Missing
 references or coincident measurements are reported rather than silently
 substituting raw photometry. Sky curves are served directly from the worker's
 prebuilt cache; the separate, configurable query form still computes on demand.
+The bin view fetches a live station map using the same GMN station coordinates
+and Natural Earth coastline sources as the PDF plots; stations without known
+coordinates are listed. Both charts show the catalogue magnitude as a dashed
+red line. For folded curves, a purple GCVS estimate is displayed when a
+matching entry has usable elements, evaluated at the curve epoch plus each
+displayed phase times its folding period. This is an approximate prediction;
+if the adopted folding period differs from GCVS, different cycles folded
+together may not share the plotted estimate.
 The light-curve and station plots display catalogue-referenced apparent magnitudes:
 the cached target catalogue magnitude is added to each differential mean. Error
 bars are unchanged. The JSON curve values remain differential.
