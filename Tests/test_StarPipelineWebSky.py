@@ -715,6 +715,10 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                 clearInterval(curveTimer);
                 const curveWin = frame.contentWindow, graph = current.getElementById('curve');
                 const graphContext = graph.getContext('2d'), graphTexts = [];
+                const yTicks = [], graphBounds = [], graphRectStroke = graphContext.strokeRect;
+                graphContext.strokeRect = function(x, y, width, height) {
+                  graphBounds.push({y, height}); return graphRectStroke.call(this, x, y, width, height);
+                };
                 const graphFillText = graphContext.fillText;
                 const pathSegments = [], graphBeginPath = graphContext.beginPath, dotColors = [];
                 const graphMoveTo = graphContext.moveTo, graphLineTo = graphContext.lineTo;
@@ -736,7 +740,9 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                   dotColors.push(this.fillStyle); return graphFill.call(this);
                 };
                 graphContext.fillText = function(text, ...args) {
-                  graphTexts.push(text); return graphFillText.call(this, text, ...args);
+                  graphTexts.push(text);
+                  if (this.textAlign === 'right') yTicks.push({value: Number(text), y: args[1] - 4});
+                  return graphFillText.call(this, text, ...args);
                 };
                 curveWin.eval('drawCurve()');
                 const plotted = curveWin.eval('points');
@@ -749,10 +755,17 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                 const colorsCorrect = dotColors.length === plotted.length &&
                   dotColors.every(color => color === '#000000') &&
                   errorBars.length > 0 && errorBars.every(path => path.color === '#c0c0c0');
-                const curveReference = pathSegments.some(path => path.color === 'rgba(200, 0, 0, 0.4)' &&
+                const curveReference = pathSegments.find(path => path.color === 'rgba(200, 0, 0, 0.4)' &&
                   path.segments.length === 2 && path.segments[0][2] === path.segments[1][2]);
-                const plotCorrect = graphTexts.includes('3.700') && graphTexts.includes('7.300') &&
-                  graphTexts.includes('Catalogue-referenced magnitude') &&
+                const zero = yTicks.find(tick => tick.value === 0);
+                const ticksCorrect = yTicks.length > 3 && yTicks.every((tick, i) =>
+                  !i || (Math.abs(tick.value - yTicks[i - 1].value - .1) < 1e-8 &&
+                         tick.y - yTicks[i - 1].y >= 15)) &&
+                  Math.abs(yTicks[0].value + yTicks[yTicks.length - 1].value) < 1e-8 &&
+                  zero && Math.abs(zero.y - (graphBounds[0].y + graphBounds[0].height / 2)) < 1e-8 &&
+                  curveReference && Math.abs(curveReference.segments[0][2] - zero.y) < 1e-8;
+                const plotCorrect = ticksCorrect &&
+                  graphTexts.includes('Magnitude relative to catalogue') &&
                   current.getElementById('curve-info').textContent.includes('Catalogue magnitude: 4.000') &&
                   connected && colorsCorrect && curveReference;
                 pathSegments.length = 0;
@@ -820,7 +833,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                   chartText.includes('Catalogue magnitude: 4.000');
                 if (!plotCorrect || !predictedLine || !binCorrect || !axisSpacing || !stationLayout || !referenceLine) {
                   document.getElementById('result').textContent = 'FAIL: curve ' +
-                    JSON.stringify({plotCorrect, binCorrect, axisSpacing, stationLayout, bounds, dots, stationLabels}); return;
+                    JSON.stringify({plotCorrect, ticksCorrect, binCorrect, axisSpacing, stationLayout, bounds, dots, stationLabels}); return;
                 }
                 const mapTimer = setInterval(() => {
                   if (current.getElementById('station-map-status').textContent === 'Loading station map\\u2026') return;

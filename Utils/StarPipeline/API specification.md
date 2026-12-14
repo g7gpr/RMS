@@ -536,9 +536,13 @@ matching entry has usable elements, evaluated at the curve epoch plus each
 displayed phase times its folding period. This is an approximate prediction;
 if the adopted folding period differs from GCVS, different cycles folded
 together may not share the plotted estimate.
-The light-curve and station plots display catalogue-referenced apparent magnitudes:
-the cached target catalogue magnitude is added to each differential mean. Error
-bars are unchanged. The JSON curve values remain differential.
+The main light-curve plot shows differential magnitudes relative to the
+catalogue value, with zero centred on the y-axis and labels at 0.1 magnitude
+intervals; its header retains the catalogue magnitude. The chart grows taller
+as needed to accommodate the labels. The station plots display
+catalogue-referenced apparent magnitudes: the cached target catalogue magnitude
+is added to each differential mean. Error bars are unchanged. The JSON curve
+values remain differential.
 Web JSON responses use gzip when the client advertises support via
 `Accept-Encoding`; browsers decompress them automatically. Other clients can
 continue to request uncompressed JSON.
