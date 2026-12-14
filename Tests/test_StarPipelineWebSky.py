@@ -215,6 +215,18 @@ def test_selects_references_only_with_coincident_frames():
     assert query.reference_names == []
 
 
+def test_reference_selection_and_frame_profiling_output(capsys):
+    WebSky.binnedLightCurve(FakeQuery(), 1., archived_names={"reference"})
+    output = capsys.readouterr().out
+    assert "Loaded 3 target observations for target in " in output
+    assert "Built 3 target frame keys for target in " in output
+    assert "Loaded 3 observations for candidate reference of target in " in output
+    assert "Checked coincident frames for candidate reference of target in " in output
+    assert "match=True" in output
+    assert "Built frame dictionary for target in " in output
+    assert "2 Julian dates, 4 station frames" in output
+
+
 @pytest.mark.parametrize(("header", "expected"), [
     ("", False), ("gzip", True), ("br, GZIP;q=0.5", True),
     ("gzip;q=0", False), ("*;q=1, gzip;q=0", False), ("*;q=0.2", True),

@@ -187,10 +187,16 @@ def _selectReferences(query, archived_names, candidates=None):
     Return:
         [tuple] Selected names, target observations and names of candidates checked.
     """
+    started = time.perf_counter()
     target = query.rawLightCurve()
+    elapsed = time.perf_counter() - started
+    print(f"{time.time()} Loaded {len(target)} target observations for {query.target_name} in {elapsed:.3f} seconds")
     if not len(target):
         raise ValueError("No target observations are available")
+    started = time.perf_counter()
     target_frames = set(zip(target["jd"], target["station"]))
+    elapsed = time.perf_counter() - started
+    print(f"{time.time()} Built {len(target_frames)} target frame keys for {query.target_name} in {elapsed:.3f} seconds")
     stations = set(target["station"])
 
     print(f"{time.time()} Starting _referenceCandidates for {len(archived_names)} archived names")
@@ -198,13 +204,22 @@ def _selectReferences(query, archived_names, candidates=None):
         candidates = _referenceCandidates(query, archived_names)
     references = []
     checked = []
-    print(f"{time.time()} Starting to iterate over {len(candidates)} candidates  in {len(target_frames)} target frames for {query.target_name}")
+    print(f"{time.time()} Starting to iterate over {len(candidates)} candidates in {len(target_frames)} target frames for {query.target_name}")
     for candidate in candidates:
         checked.append(candidate[0])
         print(f"{time.time()} Checking candidate {candidate[0]} for {query.target_name}")
+        started = time.perf_counter()
         observations = query._get_observations(candidate[0], stations)
-        if any((observation["jd"], observation["station"]) in target_frames
-               for observation in observations):
+        elapsed = time.perf_counter() - started
+        print(f"{time.time()} Loaded {len(observations)} observations for candidate {candidate[0]} "
+              f"of {query.target_name} in {elapsed:.3f} seconds")
+        started = time.perf_counter()
+        matched = any((observation["jd"], observation["station"]) in target_frames
+                      for observation in observations)
+        elapsed = time.perf_counter() - started
+        print(f"{time.time()} Checked coincident frames for candidate {candidate[0]} of {query.target_name} "
+              f"in {elapsed:.3f} seconds; match={matched}")
+        if matched:
             references.append(candidate[0])
             if len(references) == 5:
                 break
@@ -238,7 +253,12 @@ def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candida
         target_observations = query.rawLightCurve() if references else None
     if not references:
         raise ValueError("No reference stars with archived observations were found")
+    started = time.perf_counter()
     frame_dict = query._build_frame_dict()
+    elapsed = time.perf_counter() - started
+    frame_count = sum(len(station_frames) for station_frames in frame_dict.values())
+    print(f"{time.time()} Built frame dictionary for {query.target_name} in {elapsed:.3f} seconds; "
+          f"{len(frame_dict)} Julian dates, {frame_count} station frames")
     jds, magnitudes, stations = [], [], []
     print(f"{time.time()} Found {len(references)} reference stars for {query.target_name}")
     for jd, station_frames in frame_dict.items():
