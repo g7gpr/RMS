@@ -283,14 +283,14 @@ def compactArchive(archive_root, min_new_files=10, dry_run=False, force=False, s
             if path.is_dir() and not path.name.startswith(".")
         )
         by_year = {}
-        for station_dir in tqdm.tqdm(station_dirs, desc=f"Processing stations for {star_dir.name}"):
+        for station_dir in station_dirs:
             for filename in station_dir.rglob("*.npy"):
                 source_id = _safe_source_id(filename, station_dir)
                 if source_id is None:
                     continue
                 year, _ = _session_metadata(filename)
                 by_year.setdefault(year, []).append((source_id, filename))
-        for year, source_files in sorted(by_year.items()):
+        for year, source_files in tqdm.tqdm(sorted(by_year.items()), desc=f"Processing source files for {star_dir.name}"):
             compacted_files += _compact_year(
                 star_dir,
                 year,
