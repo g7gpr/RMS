@@ -316,17 +316,16 @@ def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candida
     if not references:
         raise ValueError("No reference stars with archived observations were found")
     started = time.perf_counter()
-    print(f"Starting array-based frame matching for {query.target_name} with {len(references)} references")
+    #print(f"Starting array-based frame matching for {query.target_name} with {len(references)} references")
     jds, magnitudes, stations = _differentialArrays(
         target_observations, [selected[name] for name in references])
     elapsed = time.perf_counter() - started
-    print(f"{time.time()} Matched {len(jds)} differential observations for {query.target_name} "
-          f"in {elapsed:.3f} seconds")
-    print(f"{time.time()} Found {len(references)} reference stars for {query.target_name}")
+    #print(f"{time.time()} Matched {len(jds)} differential observations for {query.target_name} in {elapsed:.3f} seconds")
+    #print(f"{time.time()} Found {len(references)} reference stars for {query.target_name}")
     if not len(jds):
         raise ValueError("No finite differential observations with matching references were found")
 
-    print(f"{time.time()} Found {len(jds)} differential observations for {query.target_name}")
+    #print(f"{time.time()} Found {len(jds)} differential observations for {query.target_name}")
     jds = np.asarray(jds)
     magnitudes = np.asarray(magnitudes)
     stations = np.asarray(stations)
