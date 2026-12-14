@@ -1,0 +1,745 @@
+import base64
+import gzip
+import json
+import shutil
+import subprocess
+import threading
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.spatial import cKDTree
+
+from Utils.StarPipeline import BuildWebSky, WebApp, WebSky, WebSkyCache
+
+
+def catalog():
+    cat = np.array([[10., 0., 4.], [10.04, 0., 5.], [200., -30., 6.]])
+    return SimpleNamespace(
+        names=np.array([b"target", b"nearby", b"other"]),
+        cat=cat, ra_col=0, dec_col=1, mag_col=2,
+        tree=cKDTree(WebSky._vectors(cat[:, 0], cat[:, 1])),
+    )
+
+
+def test_sky_index_matches_variables_to_full_catalogue(tmp_path):
+    (tmp_path / "target").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "missing-from-catalogue").mkdir()
+    variables = [{"name": "nearby variable", "ra": 10.04, "dec": 0., "period_days": 4.}]
+    gcvs = SimpleNamespace(stars=[SimpleNamespace(ra_deg=200., dec_deg=-30.,
+                                                   period_days=3., name="variable")])
+    stars = WebSky.skyStars(catalog(), tmp_path, variables, gcvs)
+    assert [star["name"] for star in stars] == ["other", "target"]
+    assert stars[0]["period_days"] == 3.
+    assert stars[1]["period_days"] is None
+
+
+def test_constellation_catalogues_and_boundaries(tmp_path):
+    lines = tmp_path / "lines.csv"
+    boundaries = tmp_path / "boundaries.dat"
+    lines.write_text("359,10,1,11\n")
+    boundaries.write_text("23.9 10 AND I\n0.1 11 AND O\n1 2 CAS I\n2 3 CAS O\n")
+    data = WebSky.constellationLines(lines, boundaries)
+    assert data["lines"] == [[359., 10., 1., 11.]]
+    assert len(data["boundaries"]) == 2
+    assert data["boundaries"][0] == pytest.approx([358.5, 10., 1.5, 11.])
+    real = WebSky.constellationLines()
+    assert len(real["lines"]) > 600
+    assert len(real["boundaries"]) > 12000
+
+
+def test_spherical_camera_geometry_in_browser(tmp_path):
+    chromium = shutil.which("chromium") or shutil.which("google-chrome")
+    if not chromium:
+        pytest.skip("Chromium is not installed")
+    geometry = (Path(WebSky.__file__).parent / "WebSkyGeometry.js").as_uri()
+    page = tmp_path / "geometry.html"
+    page.write_text("""<!doctype html><body>NOT RUN<script src="{}"></script><script>
+    try {{
+      const g = SkyGeometry, close = (a,b) => Math.abs(a-b) < 1e-8;
+      const check = (v, message) => {{ if (!v) throw new Error(message); }};
+      const cam = g.camera(), w = 1200, h = 400;
+      check(close(g.project(g.vector(180, 0), cam, w, h)[0], w/2), 'centre');
+      check(g.project(g.vector(0, 0), cam, w, h) === null, 'back hemisphere');
+      check(close(g.dot(g.ray(0, 0, cam, w, h), cam.forward), Math.SQRT1_2), 'diagonal fov');
+      const before = g.ray(100, 100, cam, w, h);
+      g.zoom(cam, .1, 100, 100, w, h);
+      check(close(g.dot(before, g.ray(100, 100, cam, w, h)), 1), 'zoom anchor');
+      g.zoom(cam, 1e8, 100, 100, w, h);
+      check(close(cam.fov, 90), 'max fov');
+      for (let i=0; i<100; i++) g.pan(cam, 500, 200, 600, 200, w, h);
+      check(close(g.dot(cam.forward, cam.up), 0), 'orthogonal after pan');
+      check(close(g.dot(cam.forward, cam.right), 0), 'orthogonal right');
+      const seam = g.arc(g.vector(359, 0), g.vector(1, 0));
+      check(seam.length <= 3 && seam.every(v => v[0] > .99), 'seam arc');
+      const shortened = g.shortenSegment([0, 0], [30, 40], 5);
+      check(close(shortened[0][0], 3) && close(shortened[0][1], 4) &&
+            close(shortened[1][0], 27) && close(shortened[1][1], 36), 'five pixel endpoint gaps');
+      check(g.shortenSegment([0, 0], [10, 0], 5) === null, 'short line hidden');
+      const oneEnd = g.shortenSegment([0, 0], [20, 0], 5, 0);
+      check(close(oneEnd[0][0], 5) && close(oneEnd[1][0], 20), 'horizon endpoint');
+      const pole = g.camera();
+      for (let i=0; i<12; i++) g.pan(pole, 600, 200, 600, 300, w, h);
+      check(pole.up[2] < 0, 'continuous across pole');
+      for (const [ra, dec] of [[0, 0], [359.9, 45], [120, 90], [240, -90]]) {{
+        g.center(cam, ra, dec, 5);
+        const centre = g.project(g.vector(ra, dec), cam, w, h);
+        check(close(centre[0], w/2) && close(centre[1], h/2), 'search centre');
+        check(close(cam.fov, 5) && close(g.dot(cam.forward, cam.up), 0), 'search field of view');
+        const coords = g.coordinates(g.ray(w/2, h/2, cam, w, h));
+        check(close(coords[0], ra) && close(coords[1], dec), 'centre coordinates');
+      }}
+      check(close(g.coordinates(g.vector(359.9, -45))[0], 359.9), 'RA wraps to positive degrees');
+      document.body.textContent = 'PASS';
+    }} catch (e) {{ document.body.textContent = 'FAIL: ' + e.message; }}
+    </script>""".format(geometry), encoding="utf-8")
+    result = subprocess.run(
+        [chromium, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+         "--allow-file-access-from-files", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert "<body>PASS</body>" in result.stdout, result.stdout + result.stderr
+
+
+class FakeQuery:
+    target_name = "target"
+    target_ra = 10.
+    target_dec = 0.
+    target_mag = 4.
+    catalog = SimpleNamespace(
+        names=["target", "reference"],
+        queryRaDec=lambda *args, **kwargs: [[("reference", 10., 0., 4., .1, 0, 0, 0)]],
+    )
+
+    def selectReferenceStars(self, **kwargs):
+        return ["reference"]
+
+    def rawLightCurve(self):
+        return np.array([(2450000., "AA0001"), (2450000., "BB0001"),
+                         (2450001., "AA0001")],
+                        dtype=[("jd", float), ("station", "U6")])
+
+    def _get_observations(self, name, stations):
+        assert name == "reference"
+        return self.rawLightCurve()
+
+    def applyReferenceStars(self, names):
+        self.reference_names = names
+
+    def _build_frame_dict(self):
+        def frame(target, reference):
+            return {"target": {"residual": target}, "reference": {"residual": reference}}
+
+        return {
+            2450000.: {"AA0001": frame(2., 1.), "BB0001": frame(4., 1.)},
+            2450001.: {"AA0001": frame(4., 1.), "CC0001": {"target": {"residual": 4.}}},
+        }
+
+
+def test_unfolded_bins_include_last_time_and_station_errors():
+    curve = WebSky.binnedLightCurve(FakeQuery(), None, bins=1000)
+    first, last = curve["bins"]
+    assert (first["index"], last["index"]) == (0, 999)
+    assert first["mean"] == pytest.approx(2.)
+    assert first["error"] == pytest.approx(1.)
+    assert [s["station"] for s in first["stations"]] == ["AA0001", "BB0001"]
+    assert all(s["error"] is None for s in first["stations"])
+    assert last["stations"][0]["station"] == "AA0001"
+    assert last["count"] == 1
+
+
+def test_folded_bins_preserve_station_contributions():
+    curve = WebSky.binnedLightCurve(FakeQuery(), 1., bins=100)
+    assert (curve["x_min"], curve["x_max"], curve["bin_count"]) == (-1.5, 1.5, 300)
+    first, second = curve["bins"]
+    assert first["x"] == pytest.approx(0.)
+    assert first["count"] == 2
+    assert first["error"] == pytest.approx(1.)
+    assert [s["station"] for s in first["stations"]] == ["AA0001", "BB0001"]
+    assert second["x"] == pytest.approx(1.)
+    assert second["count"] == 1
+    assert second["stations"][0]["station"] == "AA0001"
+
+
+def test_folded_three_periods_wrap_and_keep_station_bins_distinct():
+    class ThreePeriodQuery(FakeQuery):
+        def _build_frame_dict(self):
+            def frame(mag):
+                return {"target": {"residual": mag}, "reference": {"residual": 0.}}
+            return {
+                2450000.: {"AA0001": frame(1.)},
+                2450001.: {"BB0001": frame(2.)},
+                2450002.: {"CC0001": frame(3.)},
+                2450003.: {"DD0001": frame(5.)},
+            }
+
+    curve = WebSky.binnedLightCurve(ThreePeriodQuery(), 1., bins=100)
+    assert [bin["x"] for bin in curve["bins"]] == pytest.approx([-1., 0., 1.])
+    assert [bin["mean"] for bin in curve["bins"]] == pytest.approx([3., 3., 2.])
+    assert [[s["station"] for s in bin["stations"]] for bin in curve["bins"]] == [
+        ["CC0001"], ["AA0001", "DD0001"], ["BB0001"]
+    ]
+
+
+def test_unfolded_bins_cover_target_dates_without_references():
+    query = FakeQuery()
+    query.rawLightCurve = lambda: np.array(
+        [(2449999., "AA0001"), (2450002., "AA0001")],
+        dtype=[("jd", float), ("station", "U6")],
+    )
+    curve = WebSky.binnedLightCurve(query, None, bins=3)
+    assert [item["index"] for item in curve["bins"]] == [1, 2]
+    assert curve["epoch_jd"] == 2449999.
+    assert (curve["x_min"], curve["x_max"]) == (2449999., 2450002.)
+
+
+def test_no_references_is_explicit():
+    query = FakeQuery()
+    query.selectReferenceStars = lambda **kwargs: []
+    with pytest.raises(ValueError, match="No reference stars"):
+        WebSky.binnedLightCurve(query, None)
+
+
+def test_selects_references_only_with_coincident_frames():
+    query = FakeQuery()
+    query._get_observations = lambda *args: np.array(
+        [(2450002., "AA0001")], dtype=[("jd", float), ("station", "U6")]
+    )
+    with pytest.raises(ValueError, match="No reference stars"):
+        WebSky.binnedLightCurve(query, None, archived_names={"reference"})
+    assert query.reference_names == []
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("", False), ("gzip", True), ("br, GZIP;q=0.5", True),
+    ("gzip;q=0", False), ("*;q=1, gzip;q=0", False), ("*;q=0.2", True),
+    ("gzip;q=bogus", False), ("gzip;q=nan", False), ("gzip;q=1.1", False),
+])
+def test_gzip_negotiation(header, expected):
+    assert WebApp._accepts_gzip(header) is expected
+
+
+def test_json_gzip_http_responses(tmp_path):
+    star = {"name": "target", "ra": 10., "dec": 0., "mag": 4.,
+            "period_days": None, "period_source": None}
+    cache = tmp_path / "cache"
+    WebSkyCache.writeJson(cache / "index.json", {
+        "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": [star]
+    })
+    curve = WebSky.binnedLightCurve(FakeQuery(), None)
+    WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), {
+        "version": WebSkyCache.CACHE_VERSION, "name": "target", "star": star,
+        "archive": str(tmp_path.resolve()), "curve": curve, "error": None, "built_at": 1,
+    })
+    handler = WebApp.create_handler(catalog(), tmp_path, tmp_path / "output", "user", "pass", cache)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    base = "http://127.0.0.1:{}".format(server.server_port)
+    auth = "Basic " + base64.b64encode(b"user:pass").decode()
+
+    def request(path, encoding, data=None, authorized=True):
+        headers = {"Accept-Encoding": encoding, "Content-Type": "application/json"}
+        if authorized:
+            headers["Authorization"] = auth
+        body = json.dumps(data).encode() if data is not None else None
+        try:
+            return urlopen(Request(base + path, data=body, headers=headers), timeout=5)
+        except HTTPError as error:
+            return error
+
+    try:
+        for path, data in [("/api/sky/stars", None), ("/api/sky/constellations", None),
+                           ("/api/sky/query", {"name": "target"})]:
+            with request(path, "gzip", data) as response:
+                body = response.read()
+                assert response.headers["Content-Encoding"] == "gzip"
+                assert response.headers["Vary"] == "Accept-Encoding"
+                assert int(response.headers["Content-Length"]) == len(body)
+                compressed_payload = json.loads(gzip.decompress(body))
+            with request(path, "gzip;q=0", data) as response:
+                assert response.headers.get("Content-Encoding") is None
+                assert json.load(response) == compressed_payload
+
+        with request("/api/sky/stars", "gzip", authorized=False) as response:
+            assert response.code == 401
+            assert response.headers["WWW-Authenticate"].startswith("Basic")
+            assert json.loads(gzip.decompress(response.read()))["error"] == "Authentication required"
+        with request("/api/sky/query", "gzip", {"name": "missing"}) as response:
+            assert response.code == 400
+            assert "not in the sky index" in json.loads(gzip.decompress(response.read()))["error"]
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
+    star = {"name": "target", "ra": 10., "dec": 0., "mag": 4.,
+            "period_days": None, "period_source": None}
+    reference = {"name": "reference", "ra": 10., "dec": 0., "mag": 4.,
+                 "period_days": None, "period_source": None}
+    cache = tmp_path / "cache"
+    WebSkyCache.writeJson(cache / "index.json", {
+        "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": [star, reference]
+    })
+    handler = WebApp.create_handler(catalog(), tmp_path, tmp_path / "output", "user", "pass", cache)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    base = "http://127.0.0.1:{}".format(server.server_port)
+    auth = "Basic " + base64.b64encode(b"user:pass").decode()
+
+    def request(path, data=None):
+        body = json.dumps(data).encode() if data is not None else None
+        headers = {"Authorization": auth, "Content-Type": "application/json"}
+        with urlopen(Request(base + path, data=body, headers=headers), timeout=5) as response:
+            return json.load(response)
+
+    try:
+        with pytest.raises(HTTPError) as error:
+            urlopen(base + "/api/sky/stars", timeout=5)
+        assert error.value.code == 401
+        constellation_data = request("/api/sky/constellations")
+        assert len(constellation_data["lines"]) > 600
+        assert len(constellation_data["boundaries"]) > 12000
+        assert request("/api/sky/stars")["stars"] == [star, reference]
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/query", {"name": "../invalid"})
+        assert error.value.code == 400
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/query", {"name": "target"})
+        assert error.value.code == 503
+        legacy = WebSky.binnedLightCurve(FakeQuery(), 1., bins=100)
+        legacy.update(x_min=-0.5, x_max=0.5)
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), {
+            "version": WebSkyCache.CACHE_VERSION, "name": "target", "star": star,
+            "archive": str(tmp_path.resolve()), "curve": legacy, "error": None, "built_at": 1,
+        })
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/query", {"name": "target"})
+        assert error.value.code == 503
+        assert "Three-period" in error.value.read().decode()
+        curve = WebSky.binnedLightCurve(FakeQuery(), None)
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), {
+            "version": WebSkyCache.CACHE_VERSION, "name": "target", "star": star,
+            "archive": str(tmp_path.resolve()), "curve": curve, "error": None, "built_at": 1,
+        })
+        result = request("/api/sky/query", {"name": "target"})
+        assert result["curve"]["bin_count"] == 1000
+        assert result["curve"]["bins"][0]["stations"][0]["station"] == "AA0001"
+        assert result["curve"]["bins"][0]["mean"] == pytest.approx(2.)
+        assert result["star"] == star
+        assert result["warning"] is None
+        cached = WebSkyCache.readCurve(cache, "target")
+        cached["star"]["mag"] = 6.
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        stale = request("/api/sky/query", {"name": "target"})
+        assert stale["star"]["mag"] == 6.
+        assert "metadata changed" in stale["warning"]
+        del cached["star"]["mag"]
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/query", {"name": "target"})
+        assert error.value.code == 503
+        assert "catalogue magnitude unavailable" in error.value.read().decode()
+        cached["star"] = star
+        cached["error"] = "rebuild failed"
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        assert request("/api/sky/query", {"name": "target"})["warning"] == "rebuild failed"
+        WebSkyCache.curvePath(cache, "target").write_text("invalid json")
+        with pytest.raises(HTTPError) as error:
+            request("/api/sky/query", {"name": "target"})
+        assert error.value.code == 503
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_sky_view_loads_in_browser(tmp_path):
+    chromium = shutil.which("chromium") or shutil.which("google-chrome")
+    if not chromium:
+        pytest.skip("Chromium is not installed")
+    star = {"name": "target", "ra": 20., "dec": 80., "mag": 4.,
+            "period_days": None, "period_source": None}
+    cache = tmp_path / "cache"
+    WebSkyCache.writeJson(cache / "index.json", {
+        "version": WebSkyCache.CACHE_VERSION, "archive": str(tmp_path.resolve()), "stars": [star]
+    })
+    curve = WebSky.binnedLightCurve(FakeQuery(), None)
+    curve["period_source"] = None
+    WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), {
+        "version": WebSkyCache.CACHE_VERSION, "name": "target", "star": star,
+        "archive": str(tmp_path.resolve()), "curve": curve, "error": None, "built_at": 1,
+    })
+    handler = WebApp.create_handler(catalog(), tmp_path, tmp_path / "output", "user", "pass", cache)
+
+    class ProbeHandler(handler):
+        def _authorized(self):
+            return True
+
+        def do_GET(self):
+            if self.path != "/probe":
+                return super().do_GET()
+            body = b"""<!doctype html><body><p id="result">WAIT</p>
+            <iframe src="/sky" style="width: 800px; height: 500px"></iframe>
+            <script>
+            const frame = document.querySelector('iframe');
+            const timer = setInterval(() => {
+              const doc = frame.contentDocument;
+              if (!doc || !doc.getElementById('map-view') || doc.getElementById('map-view').hidden) return;
+              clearInterval(timer);
+              const canvas = doc.getElementById('sky').getBoundingClientRect();
+              const win = frame.contentWindow;
+              const button = doc.getElementById('map-menu-button');
+              const controls = doc.getElementById('map-controls');
+              const initiallyHidden = controls.hidden;
+              button.click();
+              let opened = null;
+              win.open = url => { opened = url; };
+              const input = doc.getElementById('find-star');
+              input.value = 'target';
+              input.dispatchEvent(new Event('input'));
+              input.dispatchEvent(new Event('change'));
+              const state = win.eval(`({
+                fov: camera.fov, forward: camera.forward,
+                point: visibleStars.find(item => item.star.name === 'target')
+              })`);
+              const centered = state.point && Math.abs(state.point.x - canvas.width / 2) < 1e-6 &&
+                Math.abs(state.point.y - canvas.height / 2) < 1e-6 && state.fov === 5;
+              const noOpen = opened === null && doc.getElementById('curve-view').hidden;
+              const canvasElement = doc.getElementById('sky');
+              canvasElement.setPointerCapture = () => {};
+              const options = {pointerId: 1, bubbles: true,
+                clientX: canvas.left + canvas.width / 2, clientY: canvas.top + canvas.height / 2};
+              canvasElement.dispatchEvent(new win.PointerEvent('pointermove', options));
+              const readout = doc.getElementById('sky-coordinates');
+              const initialCoordinates = readout.textContent === 'RA: 20.000\\u00b0  Dec: 80.000\\u00b0';
+              const corner = {...options, clientX: canvas.left + 20, clientY: canvas.top + 20};
+              canvasElement.dispatchEvent(new win.PointerEvent('pointermove', corner));
+              const movedCoordinates = readout.textContent !== 'RA: 20.000\\u00b0  Dec: 80.000\\u00b0' &&
+                readout.textContent.startsWith('RA: ');
+              canvasElement.dispatchEvent(new win.PointerEvent('pointerleave', corner));
+              const hiddenCoordinates = readout.textContent === '';
+              const touch = (type, id, x, y) => canvasElement.dispatchEvent(
+                new win.PointerEvent(type, {pointerId: id, pointerType: 'touch', bubbles: true,
+                  clientX: canvas.left + x, clientY: canvas.top + y}));
+              const cx = canvas.width / 2, cy = canvas.height / 2;
+              const evaluate = expression => win.eval(expression);
+              const context = canvasElement.getContext('2d'), texts = [];
+              const originalFillText = context.fillText;
+              context.fillText = function(text, ...args) {
+                texts.push(text); return originalFillText.call(this, text, ...args);
+              };
+              evaluate('SkyGeometry.center(camera, 20, 80, 8); drawMap()');
+              const noLabelsAtEight = !texts.includes('target');
+              texts.length = 0;
+              evaluate('SkyGeometry.center(camera, 20, 80, 7.999); drawMap()');
+              const labelsBelowEight = texts.includes('target');
+              context.fillText = originalFillText;
+              evaluate('SkyGeometry.center(camera, 20, 80, 5); drawMap()');
+              const beforePinch = evaluate(`SkyGeometry.ray(${cx + 25}, ${cy}, camera, ${canvas.width}, ${canvas.height})`);
+              touch('pointerdown', 1, cx, cy);
+              touch('pointerdown', 2, cx + 50, cy);
+              touch('pointermove', 2, cx + 100, cy);
+              const afterPinch = evaluate(`SkyGeometry.ray(${cx + 50}, ${cy}, camera, ${canvas.width}, ${canvas.height})`);
+              const zoomedIn = evaluate('camera.fov') < 5 &&
+                beforePinch.reduce((sum, v, i) => sum + v * afterPinch[i], 0) > 1 - 1e-8;
+              touch('pointermove', 2, cx + 25, cy);
+              const zoomedOut = evaluate('camera.fov') > 5;
+              touch('pointermove', 2, cx + 0.00001, cy);
+              const maxZoom = evaluate('camera.fov') === 90;
+              touch('pointermove', 2, cx + 10000000, cy);
+              const minZoom = evaluate('camera.fov') === .1;
+              touch('pointerup', 2, cx + 10000000, cy);
+              const beforePan = evaluate('camera.forward.slice()');
+              touch('pointermove', 1, cx + 50, cy);
+              const afterPan = evaluate('camera.forward.slice()');
+              const continuedPan = beforePan.some((v, i) => Math.abs(v - afterPan[i]) > 1e-9);
+              touch('pointerup', 1, cx + 50, cy);
+              const pinchDidNotOpen = win.location.search === '';
+              evaluate('SkyGeometry.center(camera, 20, 80, 5); drawMap()');
+              touch('pointerdown', 1, cx, cy);
+              touch('pointerdown', 2, cx + 50, cy);
+              touch('pointercancel', 2, cx + 50, cy);
+              touch('pointerup', 1, cx, cy);
+              const cancelledDidNotOpen = win.location.search === '';
+              evaluate('SkyGeometry.center(camera, 20, 80, 5); drawMap()');
+              canvasElement.dispatchEvent(new win.PointerEvent('pointerdown', options));
+              canvasElement.dispatchEvent(new win.PointerEvent('pointerup', options));
+              const passed = canvas.left === 0 && canvas.top === 0 &&
+                canvas.width === win.innerWidth && canvas.height === win.innerHeight &&
+                doc.getElementById('status').textContent === '' &&
+                win.getComputedStyle(doc.getElementById('page-nav')).display === 'none' &&
+                initiallyHidden && controls.hidden && button.getAttribute('aria-expanded') === 'false' &&
+                centered && noOpen && opened === null && initialCoordinates &&
+                movedCoordinates && hiddenCoordinates && zoomedIn && zoomedOut && maxZoom &&
+                minZoom && continuedPan && pinchDidNotOpen && cancelledDidNotOpen &&
+                noLabelsAtEight && labelsBelowEight;
+              if (!passed) { document.getElementById('result').textContent = 'FAIL: map'; return; }
+              const curveTimer = setInterval(() => {
+                const current = frame.contentDocument;
+                if (!current || frame.contentWindow.location.search !== '?star=target' ||
+                    !current.getElementById('curve-view') || current.getElementById('curve-view').hidden) return;
+                clearInterval(curveTimer);
+                const curveWin = frame.contentWindow, graph = current.getElementById('curve');
+                const graphContext = graph.getContext('2d'), graphTexts = [];
+                const graphFillText = graphContext.fillText;
+                const pathSegments = [], graphBeginPath = graphContext.beginPath, dotColors = [];
+                const graphMoveTo = graphContext.moveTo, graphLineTo = graphContext.lineTo;
+                let path = [];
+                graphContext.beginPath = function() { path = []; return graphBeginPath.call(this); };
+                graphContext.moveTo = function(x, y) {
+                  path.push(['move', x, y]); return graphMoveTo.call(this, x, y);
+                };
+                graphContext.lineTo = function(x, y) {
+                  path.push(['line', x, y]); return graphLineTo.call(this, x, y);
+                };
+                const graphStroke = graphContext.stroke;
+                graphContext.stroke = function() {
+                  pathSegments.push({segments: path.slice(), color: this.strokeStyle});
+                  return graphStroke.call(this);
+                };
+                const graphFill = graphContext.fill;
+                graphContext.fill = function() {
+                  dotColors.push(this.fillStyle); return graphFill.call(this);
+                };
+                graphContext.fillText = function(text, ...args) {
+                  graphTexts.push(text); return graphFillText.call(this, text, ...args);
+                };
+                curveWin.eval('drawCurve()');
+                const plotted = curveWin.eval('points');
+                const connected = pathSegments.some(path => path.color === '#ff7f0e' &&
+                  path.segments.length === plotted.length &&
+                  path.segments.every((segment, i) => segment[0] === (i ? 'line' : 'move') &&
+                    Math.abs(segment[1] - plotted[i].x) < 1e-8 &&
+                    Math.abs(segment[2] - plotted[i].y) < 1e-8));
+                const errorBars = pathSegments.filter(path => path.segments.length === 6);
+                const colorsCorrect = dotColors.length === plotted.length &&
+                  dotColors.every(color => color === '#000000') &&
+                  errorBars.length > 0 && errorBars.every(path => path.color === '#c0c0c0');
+                const plotCorrect = graphTexts.includes('4.800') && graphTexts.includes('7.200') &&
+                  graphTexts.includes('Catalogue-referenced magnitude') &&
+                  current.getElementById('curve-info').textContent.includes('Catalogue magnitude: 4.000') &&
+                  connected && colorsCorrect;
+                const point = curveWin.eval('points[0]');
+                const graphRect = graph.getBoundingClientRect();
+                graph.dispatchEvent(new curveWin.MouseEvent('click', {bubbles: true,
+                  clientX: graphRect.left + point.x, clientY: graphRect.top + point.y}));
+                const rows = current.querySelectorAll('#station-table tr');
+                const binCorrect = current.getElementById('bin-title').textContent.includes('mean 6.00000') &&
+                  rows[0].cells[1].textContent === '5.00000' &&
+                  rows[1].cells[1].textContent === '7.00000' &&
+                  rows[0].cells[2].textContent === 'not estimable';
+                if (!plotCorrect || !binCorrect) {
+                  document.getElementById('result').textContent = 'FAIL: curve'; return;
+                }
+                current.querySelector('#page-nav a[href="/sky"]').click();
+                const returnTimer = setInterval(() => {
+                  const restored = frame.contentDocument;
+                  if (frame.contentWindow.location.pathname !== '/sky' ||
+                      frame.contentWindow.location.search || !restored.getElementById('map-view') ||
+                      restored.getElementById('map-view').hidden) return;
+                  clearInterval(returnTimer);
+                  document.getElementById('result').textContent = 'PASS';
+                }, 50);
+              }, 50);
+            }, 50);
+            </script></body>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ProbeHandler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [chromium, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+             "--virtual-time-budget=10000", "--dump-dom",
+             "http://127.0.0.1:{}/probe".format(server.server_port)],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        assert '<p id="result">PASS</p>' in result.stdout, result.stdout + result.stderr
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_worker_rebuilds_changed_target_reference_and_metadata(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    root.mkdir()
+    cache = tmp_path / "cache"
+    stars = [
+        {"name": "target", "ra": 10., "dec": 0., "mag": 4., "period_days": 1., "period_source": "test"},
+        {"name": "reference", "ra": 10.04, "dec": 0., "mag": 4., "period_days": None, "period_source": None},
+    ]
+    for star in stars:
+        station = root / star["name"] / "AA0001"
+        station.mkdir(parents=True)
+        (station / "session.npy").write_bytes(b"old")
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
+    monkeypatch.setattr(BuildWebSky, "_referenceCandidates", lambda query, names: [
+        ("reference", 10., 0., 4., .1, 0, 0, 0)
+    ])
+    calls = []
+
+    def build(query, period, **kwargs):
+        calls.append(period)
+        return {"bins": [], "references": ["reference"],
+                "reference_candidates_checked": [candidate[0] for candidate in kwargs["candidates"]]}
+
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", build)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert len(WebSkyCache.readIndex(cache, root)["stars"]) == 2
+    assert not WebSkyCache.curvePath(cache, "reference").exists()
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    (root / "reference" / "AA0001" / "session.npy").write_bytes(b"new observation")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    stars[0]["period_days"] = 2.
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert len(calls) == 3
+    assert WebSkyCache.readCurve(cache, "target")["curve"]["period_source"] == "test"
+    stars[1]["period_days"] = 3.
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert WebSkyCache.curvePath(cache, "reference").exists()
+
+
+def test_worker_tracks_only_candidates_that_can_affect_selection(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    root.mkdir()
+    cache = tmp_path / "cache"
+    names = ["target", "unmatched", "ref1", "ref2", "ref3", "ref4", "ref5", "later"]
+    stars = [{"name": name, "ra": 10., "dec": 0., "mag": 4.,
+              "period_days": 1. if name == "target" else None, "period_source": "test"}
+             for name in names]
+    for name in names:
+        (root / name).mkdir()
+        (root / name / "session.npy").write_bytes(b"old")
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
+    candidate_names = names[1:]
+    candidate_calls = []
+
+    def candidates(query, archived):
+        candidate_calls.append(True)
+        return [(name,) for name in candidate_names]
+
+    def curve(query, period, **kwargs):
+        selected = kwargs["candidates"]
+        checked = [item[0] for item in selected[:6]]
+        return {"bins": [], "references": checked[1:],
+                "reference_candidates_checked": checked}
+
+    monkeypatch.setattr(BuildWebSky, "_referenceCandidates", candidates)
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", curve)
+    original = BuildWebSky._starFingerprint
+    fingerprints = []
+
+    def fingerprint(path):
+        fingerprints.append(path.name)
+        return original(path)
+
+    monkeypatch.setattr(BuildWebSky, "_starFingerprint", fingerprint)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert len(candidate_calls) == 1
+    assert set(fingerprints) == set(names[:-1])
+    fingerprints.clear()
+    (root / "later" / "session.npy").write_bytes(b"changed")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    assert "later" not in fingerprints
+    (root / "unmatched" / "session.npy").write_bytes(b"new")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    (root / "ref5" / "session.npy").write_bytes(b"new")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    candidate_names.insert(0, candidate_names.pop())
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    candidate_names.append("target")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+
+
+def test_reference_selection_reuses_supplied_candidates(monkeypatch):
+    query = FakeQuery()
+    monkeypatch.setattr(query.catalog, "queryRaDec",
+                        lambda *args, **kwargs: pytest.fail("candidate search repeated"))
+    candidates = [("reference",)]
+    curve = WebSky.binnedLightCurve(query, 1., archived_names={"reference"}, candidates=candidates)
+    assert curve["references"] == ["reference"]
+    assert curve["reference_candidates_checked"] == ["reference"]
+
+
+def test_reference_selection_records_failed_candidates_and_stops_at_five():
+    query = FakeQuery()
+    checked = []
+
+    def observations(name, stations):
+        checked.append(name)
+        if name == "unmatched":
+            return np.array([(2451000., "AA0001")],
+                            dtype=[("jd", float), ("station", "U6")])
+        return query.rawLightCurve()
+
+    query._get_observations = observations
+    names = ["unmatched", "a", "b", "c", "d", "e", "later"]
+    references, _, recorded = WebSky._selectReferences(
+        query, set(names), [(name,) for name in names])
+    assert references == ["a", "b", "c", "d", "e"]
+    assert recorded == checked == names[:-1]
+
+
+def test_worker_rechecks_when_exhausted_candidate_list_grows(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    root.mkdir()
+    cache = tmp_path / "cache"
+    stars = [{"name": "target", "ra": 10., "dec": 0., "mag": 4.,
+              "period_days": 1., "period_source": "test"}]
+    for name in ("target", "first", "second"):
+        (root / name).mkdir()
+    names = ["first"]
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
+    monkeypatch.setattr(BuildWebSky, "_referenceCandidates",
+                        lambda *args: [(name,) for name in names])
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", lambda *args, **kwargs: {
+        "bins": [], "references": names[:],
+        "reference_candidates_checked": [candidate[0] for candidate in kwargs["candidates"]]})
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    names.append("second")
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+
+
+def test_worker_keeps_previous_curve_on_failure(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    (root / "target").mkdir(parents=True)
+    cache = tmp_path / "cache"
+    stars = [{"name": "target", "ra": 10., "dec": 0., "mag": 4.,
+              "period_days": 1., "period_source": "test"}]
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
+    monkeypatch.setattr(BuildWebSky, "_referenceCandidates", lambda *args: [])
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", lambda *args, **kwargs: {
+        "bins": [1], "references": [], "reference_candidates_checked": []})
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    (root / "target" / "new.npy").write_bytes(b"new")
+
+    def fail(*args, **kwargs):
+        raise ValueError("no coincident observations")
+
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", fail)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 1)
+    result = WebSkyCache.readCurve(cache, "target")
+    assert result["curve"]["bins"] == [1]
+    assert result["error"] == "no coincident observations"
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 1)
