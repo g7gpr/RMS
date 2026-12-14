@@ -185,10 +185,11 @@ def _selectReferences(query, archived_names, candidates=None):
         candidates: [list or None] Precomputed candidates in selection order.
 
     Return:
-        [tuple] Selected names, target observations and names of candidates checked.
+        [tuple] Selected names, target observations, checked names and selected
+        reference observation arrays.
     """
     started = time.perf_counter()
-    target = query.rawLightCurve()
+    target = query._getObservations(query.target_name)
     elapsed = time.perf_counter() - started
     print(f"{time.time()} Loaded {len(target)} target observations for {query.target_name} in {elapsed:.3f} seconds")
     if not len(target):
@@ -203,6 +204,7 @@ def _selectReferences(query, archived_names, candidates=None):
     if candidates is None:
         candidates = _referenceCandidates(query, archived_names)
     references = []
+    reference_observations = {}
     checked = []
     print(f"{time.time()} Starting to iterate over {len(candidates)} candidates in {len(target_frames)} target frames for {query.target_name}")
     for candidate in candidates:
@@ -220,11 +222,72 @@ def _selectReferences(query, archived_names, candidates=None):
               f"in {elapsed:.3f} seconds; match={matched}")
         if matched:
             references.append(candidate[0])
+            reference_observations[candidate[0]] = observations
             if len(references) == 5:
                 break
     print(f"{time.time()} Applying reference stars for {query.target_name} with {len(references)} references and {len(checked)} checked candidates")
     query.applyReferenceStars(references)
-    return references, target, checked
+    return references, target, checked, reference_observations
+
+
+def _lastFrameRows(observations, station):
+    """ Find the last observation for each finite JD at a station.
+
+    Arguments:
+        observations: [ndarray] Structured observation array in archive order.
+        station: [str] Station identifier.
+
+    Return:
+        [ndarray] Indices of the last row for each JD, sorted by JD.
+    """
+    rows = np.flatnonzero((observations["station"] == station) & np.isfinite(observations["jd"]))
+    order = np.argsort(observations["jd"][rows], kind="stable")
+    rows = rows[order]
+    dates = observations["jd"][rows]
+    return rows[np.r_[dates[1:] != dates[:-1], True]] if len(rows) else rows
+
+
+def _differentialArrays(target, reference_observations):
+    """ Match target and reference arrays by station and JD.
+
+    Arguments:
+        target: [ndarray] Target observations in archive order.
+        reference_observations: [list] Reference arrays in selection order.
+
+    Return:
+        [tuple] Arrays of Julian dates, differential magnitudes and stations.
+    """
+    date_parts, magnitude_parts, station_parts = [], [], []
+    for station in np.unique(target["station"]):
+        target_rows = _lastFrameRows(target, station)
+        if not len(target_rows):
+            continue
+        dates = target["jd"][target_rows]
+        sums = np.zeros(len(dates), dtype=np.float64)
+        counts = np.zeros(len(dates), dtype=np.int32)
+        for observations in reference_observations:
+            rows = _lastFrameRows(observations, station)
+            if not len(rows):
+                continue
+            ref_dates = observations["jd"][rows]
+            positions = np.searchsorted(dates, ref_dates)
+            valid = positions < len(dates)
+            positions, rows = positions[valid], rows[valid]
+            matches = dates[positions] == observations["jd"][rows]
+            positions, rows = positions[matches], rows[matches]
+            residuals = observations["obs_mag"][rows] - observations["cat_mag"][rows]
+            sums[positions] += residuals.astype(np.float64)
+            counts[positions] += 1
+        residuals = target["obs_mag"][target_rows] - target["cat_mag"][target_rows]
+        valid = counts > 0
+        magnitudes = residuals[valid].astype(np.float64) - sums[valid] / counts[valid]
+        finite = np.isfinite(magnitudes)
+        date_parts.append(dates[valid][finite])
+        magnitude_parts.append(magnitudes[finite])
+        station_parts.append(np.full(np.count_nonzero(finite), station, dtype=target["station"].dtype))
+    if not date_parts:
+        return np.empty(0), np.empty(0), np.empty(0, dtype=target["station"].dtype)
+    return np.concatenate(date_parts), np.concatenate(magnitude_parts), np.concatenate(station_parts)
 
 
 def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candidates=None):
@@ -244,37 +307,25 @@ def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candida
     """
     if archived_names is not None:
         print(f"{time.time()} Selecting reference stars for {query.target_name}")
-        references, target_observations, checked = _selectReferences(query, archived_names, candidates)
+        references, target_observations, checked, selected = _selectReferences(query, archived_names, candidates)
         print(f"{time.time()} Finished selecting reference stars for {query.target_name}")
     else:
         print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references = query.selectReferenceStars(min_observations=1, n_references=5)
-        target_observations = query.rawLightCurve() if references else None
+        target_observations = query._getObservations(query.target_name) if references else None
+        stations = set(target_observations["station"]) if references else set()
+        selected = {name: query._getObservations(name, stations) for name in references}
     if not references:
         raise ValueError("No reference stars with archived observations were found")
     started = time.perf_counter()
-    print(f"Starting to build frame dictionary for {query.target_name} with {len(references)} references")
-    frame_dict = query._buildFrameDict()
+    print(f"Starting array-based frame matching for {query.target_name} with {len(references)} references")
+    jds, magnitudes, stations = _differentialArrays(
+        target_observations, [selected[name] for name in references])
     elapsed = time.perf_counter() - started
-    frame_count = sum(len(station_frames) for station_frames in frame_dict.values())
-    print(f"{time.time()} Built frame dictionary for {query.target_name} in {elapsed:.3f} seconds; "
-          f"{len(frame_dict)} Julian dates, {frame_count} station frames")
-    jds, magnitudes, stations = [], [], []
+    print(f"{time.time()} Matched {len(jds)} differential observations for {query.target_name} "
+          f"in {elapsed:.3f} seconds")
     print(f"{time.time()} Found {len(references)} reference stars for {query.target_name}")
-    for jd, station_frames in frame_dict.items():
-        for station, frame in station_frames.items():
-            target = frame.get(query.target_name)
-            if target is None:
-                continue
-            residuals = [frame[name]["residual"] for name in references if name in frame]
-            if not residuals:
-                continue
-            magnitude = target["residual"] - np.mean(residuals)
-            if math.isfinite(float(jd)) and math.isfinite(float(magnitude)):
-                jds.append(float(jd))
-                magnitudes.append(float(magnitude))
-                stations.append(station)
-    if not jds:
+    if not len(jds):
         raise ValueError("No finite differential observations with matching references were found")
 
     print(f"{time.time()} Found {len(jds)} differential observations for {query.target_name}")

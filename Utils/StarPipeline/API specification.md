@@ -501,7 +501,9 @@ catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
 CSV matches take precedence. Period-source labels are shown on the plot.
 The explorer selects up to five nearby archived reference stars within one
 catalogue magnitude and 10 degrees that share at least one observed frame with
-the target, and uses the ensemble mean differential method. It folds known-period
+the target, and uses the ensemble mean differential method. The worker reuses
+the selected observation arrays and matches them by station and Julian date
+without building the general-purpose frame dictionary. It folds known-period
 stars over three distinct periods, displaying phase -1.5 to +1.5 with 100 bins
 per period. Observations separated by three periods share a bin, but adjacent
 periods are not repeated copies. For a star without a period it uses 1,000

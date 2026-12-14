@@ -120,13 +120,21 @@ class FakeQuery:
         return ["reference"]
 
     def rawLightCurve(self):
-        return np.array([(2450000., "AA0001"), (2450000., "BB0001"),
-                         (2450001., "AA0001")],
-                        dtype=[("jd", float), ("station", "U6")])
+        return self._getObservations("target")
 
-    def _get_observations(self, name, stations):
-        assert name == "reference"
-        return self.rawLightCurve()
+    def _getObservations(self, name, stations=None):
+        data = {
+            "target": [(2450000., "AA0001", 2.), (2450000., "BB0001", 4.),
+                       (2450001., "AA0001", 4.), (2450001., "CC0001", 4.)],
+            "reference": [(2450000., "AA0001", 1.), (2450000., "BB0001", 1.),
+                          (2450001., "AA0001", 1.)],
+        }
+        rows = data[name]
+        if stations is not None:
+            rows = [row for row in rows if row[1] in stations]
+        return np.array([(jd, station, residual, 0.) for jd, station, residual in rows],
+                        dtype=[("jd", float), ("station", "U6"),
+                               ("obs_mag", np.float32), ("cat_mag", np.float32)])
 
     def applyReferenceStars(self, names):
         self.reference_names = names
@@ -168,15 +176,12 @@ def test_folded_bins_preserve_station_contributions():
 
 def test_folded_three_periods_wrap_and_keep_station_bins_distinct():
     class ThreePeriodQuery(FakeQuery):
-        def _build_frame_dict(self):
-            def frame(mag):
-                return {"target": {"residual": mag}, "reference": {"residual": 0.}}
-            return {
-                2450000.: {"AA0001": frame(1.)},
-                2450001.: {"BB0001": frame(2.)},
-                2450002.: {"CC0001": frame(3.)},
-                2450003.: {"DD0001": frame(5.)},
-            }
+        def _getObservations(self, name, stations=None):
+            return np.array([(2450000. + i, station, mag if name == "target" else 0., 0.)
+                             for i, (station, mag) in enumerate(
+                                 [("AA0001", 1.), ("BB0001", 2.), ("CC0001", 3.), ("DD0001", 5.)])],
+                            dtype=[("jd", float), ("station", "U6"),
+                                   ("obs_mag", np.float32), ("cat_mag", np.float32)])
 
     curve = WebSky.binnedLightCurve(ThreePeriodQuery(), 1., bins=100)
     assert [bin["x"] for bin in curve["bins"]] == pytest.approx([-1., 0., 1.])
@@ -188,10 +193,11 @@ def test_folded_three_periods_wrap_and_keep_station_bins_distinct():
 
 def test_unfolded_bins_cover_target_dates_without_references():
     query = FakeQuery()
-    query.rawLightCurve = lambda: np.array(
-        [(2449999., "AA0001"), (2450002., "AA0001")],
-        dtype=[("jd", float), ("station", "U6")],
-    )
+    original = query._getObservations
+    query._getObservations = lambda name, stations=None: (
+        np.concatenate([original(name, stations), np.array(
+            [(2449999., "AA0001", 0., 0.), (2450002., "AA0001", 0., 0.)],
+            dtype=original(name, stations).dtype)]) if name == "target" else original(name, stations))
     curve = WebSky.binnedLightCurve(query, None, bins=3)
     assert [item["index"] for item in curve["bins"]] == [1, 2]
     assert curve["epoch_jd"] == 2449999.
@@ -207,9 +213,10 @@ def test_no_references_is_explicit():
 
 def test_selects_references_only_with_coincident_frames():
     query = FakeQuery()
-    query._get_observations = lambda *args: np.array(
-        [(2450002., "AA0001")], dtype=[("jd", float), ("station", "U6")]
-    )
+    original = query._getObservations
+    query._getObservations = lambda name, stations=None: (
+        np.array([(2450002., "AA0001", 0., 0.)], dtype=original("target").dtype)
+        if name == "reference" else original(name, stations))
     with pytest.raises(ValueError, match="No reference stars"):
         WebSky.binnedLightCurve(query, None, archived_names={"reference"})
     assert query.reference_names == []
@@ -218,13 +225,68 @@ def test_selects_references_only_with_coincident_frames():
 def test_reference_selection_and_frame_profiling_output(capsys):
     WebSky.binnedLightCurve(FakeQuery(), 1., archived_names={"reference"})
     output = capsys.readouterr().out
-    assert "Loaded 3 target observations for target in " in output
-    assert "Built 3 target frame keys for target in " in output
+    assert "Loaded 4 target observations for target in " in output
+    assert "Built 4 target frame keys for target in " in output
     assert "Loaded 3 observations for candidate reference of target in " in output
     assert "Checked coincident frames for candidate reference of target in " in output
     assert "match=True" in output
-    assert "Built frame dictionary for target in " in output
-    assert "2 Julian dates, 4 station frames" in output
+    assert "Matched 3 differential observations for target in " in output
+
+
+def test_array_matching_matches_frame_dictionary_for_duplicate_and_missing_frames():
+    from Utils.StarPipeline.Query import Query
+
+    def observations(rows):
+        data = np.zeros(len(rows), dtype=Query.OBSERVATION_DTYPE)
+        for i, (jd, station, magnitude) in enumerate(rows):
+            data[i]["jd"] = jd
+            data[i]["station"] = station
+            data[i]["obs_mag"] = magnitude
+            data[i]["cat_mag"] = 4.
+        return data
+
+    arrays = {
+        "target": observations([(10., "AA0001", 5.), (12., "AA0001", 6.),
+                                (10., "AA0001", 7.), (10., "BB0001", 3.),
+                                (14., "AA0001", 8.), (15., "AA0001", float("nan"))]),
+        "a": observations([(10., "AA0001", 4.5), (10., "AA0001", 5.),
+                           (10., "BB0001", 3.), (12., "AA0001", float("nan")),
+                           (15., "AA0001", 5.)]),
+        "b": observations([(10., "AA0001", 6.), (12., "AA0001", 4.5),
+                           (14., "CC0001", 5.)]),
+    }
+    query = object.__new__(Query)
+    query.target_name, query.reference_names, query._frame_dict = "target", ["a", "b"], None
+    query._getObservations = lambda name, stations=None: arrays[name]
+    frames = query._buildFrameDictData()
+    expected = {}
+    for jd, stations in frames.items():
+        for station, frame in stations.items():
+            if "target" not in frame:
+                continue
+            refs = [frame[name]["residual"] for name in query.reference_names if name in frame]
+            if refs:
+                value = frame["target"]["residual"] - np.mean(refs)
+                if np.isfinite(value):
+                    expected[(jd, station)] = value
+    jds, magnitudes, stations = WebSky._differentialArrays(arrays["target"], [arrays["a"], arrays["b"]])
+    actual = {(jd, station): value for jd, station, value in zip(jds, stations, magnitudes)}
+    assert actual.keys() == expected.keys()
+    assert actual == pytest.approx(expected)
+
+
+def test_array_path_loads_selected_observations_only_once():
+    query = FakeQuery()
+    original = query._getObservations
+    calls = []
+
+    def observations(name, stations=None):
+        calls.append(name)
+        return original(name, stations)
+
+    query._getObservations = observations
+    WebSky.binnedLightCurve(query, 1., archived_names={"reference"})
+    assert calls == ["target", "reference"]
 
 
 @pytest.mark.parametrize(("header", "expected"), [
@@ -694,17 +756,20 @@ def test_reference_selection_reuses_supplied_candidates(monkeypatch):
 def test_reference_selection_records_failed_candidates_and_stops_at_five():
     query = FakeQuery()
     checked = []
+    target = query.rawLightCurve()
 
-    def observations(name, stations):
+    def observations(name, stations=None):
+        if name == "target":
+            return target
         checked.append(name)
         if name == "unmatched":
             return np.array([(2451000., "AA0001")],
                             dtype=[("jd", float), ("station", "U6")])
-        return query.rawLightCurve()
+        return target
 
-    query._get_observations = observations
+    query._getObservations = observations
     names = ["unmatched", "a", "b", "c", "d", "e", "later"]
-    references, _, recorded = WebSky._selectReferences(
+    references, _, recorded, _ = WebSky._selectReferences(
         query, set(names), [(name,) for name in names])
     assert references == ["a", "b", "c", "d", "e"]
     assert recorded == checked == names[:-1]
