@@ -63,15 +63,15 @@ def test_compaction_reconstructs_sessions_and_filters(tmp_path, monkeypatch):
 
     monkeypatch.setattr(np, "load", counting_load)
     query = make_query(tmp_path)
-    actual = query._load_observations("star")
+    actual = query._loadObservations("star")
     np.testing.assert_array_equal(actual, np.concatenate(expected))
     assert reads == [str(manifest_path.parent / chunk["file"])]
-    filtered = query._load_observations("star", ["UK0001"])
+    filtered = query._loadObservations("star", ["UK0001"])
     np.testing.assert_array_equal(filtered, expected[1])
     query.earliest_jd = expected[0]["jd"][1]
     query.latest_jd = expected[0]["jd"][1]
-    np.testing.assert_array_equal(query._load_observations("star"), expected[0][1:2])
-    assert all(".compacted" not in str(path) for path in query._star_files("star"))
+    np.testing.assert_array_equal(query._loadObservations("star"), expected[0][1:2])
+    assert all(".compacted" not in str(path) for path in query._starFiles("star"))
 
 
 def test_int32_discards_only_overflowing_rows(tmp_path, caplog):
@@ -101,7 +101,7 @@ def test_int32_discards_only_overflowing_rows(tmp_path, caplog):
     manifest_path, manifest = load_manifest(tmp_path)
     sidecar = json.loads((manifest_path.parent / manifest["chunks"][0]["sidecar"]).read_text())
     assert sidecar["sessions"][0]["discarded_count"] == 2
-    np.testing.assert_array_equal(make_query(tmp_path)._load_observations("star"), expected)
+    np.testing.assert_array_equal(make_query(tmp_path)._loadObservations("star"), expected)
     assert source.exists()
 
 
@@ -113,7 +113,7 @@ def test_incremental_raw_fallback_and_all_discarded(tmp_path):
     assert compact.compactArchive(tmp_path, min_new_files=2, dry_run=True) == 0
     assert compact.compactArchive(tmp_path, min_new_files=2) == 0
     np.testing.assert_array_equal(
-        make_query(tmp_path)._load_observations("star"),
+        make_query(tmp_path)._loadObservations("star"),
         np.concatenate([Query.loadObservationFile(source), Query.loadObservationFile(pending)]),
     )
     rejected = write_session(
@@ -127,7 +127,7 @@ def test_incremental_raw_fallback_and_all_discarded(tmp_path):
     assert len(manifest["chunks"]) == 2
     sidecar = json.loads((manifest_path.parent / manifest["chunks"][1]["sidecar"]).read_text())
     assert sidecar["sessions"][1]["discarded_count"] == 1
-    assert len(make_query(tmp_path)._load_observations("star")) == 2
+    assert len(make_query(tmp_path)._loadObservations("star")) == 2
     assert rejected.exists()
 
 
@@ -150,7 +150,7 @@ def test_force_rebuilds_all_raw_sessions_and_keeps_old_chunks(tmp_path):
     assert (manifest_path.parent / old_chunk["file"]).exists()
     assert (manifest_path.parent / old_chunk["sidecar"]).exists()
     np.testing.assert_array_equal(
-        make_query(tmp_path)._load_observations("star"),
+        make_query(tmp_path)._loadObservations("star"),
         np.concatenate([Query.loadObservationFile(source), Query.loadObservationFile(pending)]),
     )
     assert compact.compactArchive(tmp_path) == 0
@@ -168,7 +168,7 @@ def test_force_rebuilds_unsupported_manifest(tmp_path):
     assert compact.compactArchive(tmp_path, force=True) == 1
     assert load_manifest(tmp_path)[1]["format_version"] == 3
     np.testing.assert_array_equal(
-        make_query(tmp_path)._load_observations("star"), Query.loadObservationFile(source)
+        make_query(tmp_path)._loadObservations("star"), Query.loadObservationFile(source)
     )
 
 
@@ -189,7 +189,7 @@ def test_failed_force_rebuild_preserves_previous_manifest(tmp_path, monkeypatch)
         compact.compactArchive(tmp_path, force=True)
     assert manifest_path.read_bytes() == previous
     np.testing.assert_array_equal(
-        make_query(tmp_path)._load_observations("star"), Query.loadObservationFile(source)
+        make_query(tmp_path)._loadObservations("star"), Query.loadObservationFile(source)
     )
 
 
@@ -214,7 +214,7 @@ def test_chunk_with_no_retained_observations(tmp_path):
     manifest_path, manifest = load_manifest(tmp_path)
     chunk = manifest["chunks"][0]
     assert np.load(manifest_path.parent / chunk["file"]).shape == (0, 11)
-    assert len(make_query(tmp_path)._load_observations("star")) == 0
+    assert len(make_query(tmp_path)._loadObservations("star")) == 0
     assert source.exists()
 
 
@@ -237,7 +237,7 @@ def test_interrupted_publication_keeps_previous_manifest_and_raw_data(tmp_path, 
         compact.compactArchive(tmp_path, min_new_files=1)
     assert manifest_path.read_bytes() == original_manifest
     np.testing.assert_array_equal(
-        make_query(tmp_path)._load_observations("star"),
+        make_query(tmp_path)._loadObservations("star"),
         np.concatenate([Query.loadObservationFile(first), Query.loadObservationFile(pending)]),
     )
 
@@ -276,4 +276,4 @@ def test_corrupt_chunk_never_silently_skips_raw_sources(tmp_path, corruption):
     if corruption != "missing_sidecar":
         sidecar_path.write_text(json.dumps(sidecar))
     with pytest.raises((ValueError, FileNotFoundError)):
-        make_query(tmp_path)._load_observations("star")
+        make_query(tmp_path)._loadObservations("star")

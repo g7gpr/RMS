@@ -165,8 +165,8 @@ def _compact_year(star_dir, year, source_files, min_new_files, dry_run, force):
         start = 0
         limits = np.iinfo(np.int16)
         for source_id, source_path in pending:
-            metadata = Query._observation_file_metadata(source_path)
-            data = Query._validate_observation_array(
+            metadata = Query._observationFileMetadata(source_path)
+            data = Query._validateObservationArray(
                 np.load(source_path, allow_pickle=False), metadata, source_path
             )
             discarded = 0
