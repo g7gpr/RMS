@@ -546,7 +546,7 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
         stale = request("/api/sky/query", {"name": "target"})
         assert stale["star"]["mag"] == 6.
-        assert "metadata changed" in stale["warning"]
+        assert stale["warning"] is None
         del cached["star"]["mag"]
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
         with pytest.raises(HTTPError) as error:

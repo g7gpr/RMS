@@ -871,8 +871,6 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     curve = entry["curve"]
                     cached_star = entry["star"]
                     warning = entry.get("error")
-                    if cached_star != star and not warning:
-                        warning = "Star metadata changed; a rebuild is pending"
                     prediction = None
                     prediction_warning = None
                     if curve.get("period_days") is not None:
