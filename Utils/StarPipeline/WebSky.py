@@ -304,11 +304,11 @@ def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candida
         [dict] Binned differential means, errors, station contributions and plot metadata.
     """
     if archived_names is not None:
-        print(f"{time.time()} Selecting reference stars for {query.target_name}")
+        #print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references, target_observations, checked, selected = _selectReferences(query, archived_names, candidates)
-        print(f"{time.time()} Finished selecting reference stars for {query.target_name}")
+        #print(f"{time.time()} Finished selecting reference stars for {query.target_name}")
     else:
-        print(f"{time.time()} Selecting reference stars for {query.target_name}")
+        #print(f"{time.time()} Selecting reference stars for {query.target_name}")
         references = query.selectReferenceStars(min_observations=1, n_references=5)
         target_observations = query._getObservations(query.target_name) if references else None
         stations = set(target_observations["station"]) if references else set()
