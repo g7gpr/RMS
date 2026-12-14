@@ -913,6 +913,60 @@ def test_worker_rebuilds_changed_target_reference_and_metadata(tmp_path, monkeyp
     assert WebSkyCache.curvePath(cache, "reference").exists()
 
 
+def test_worker_forces_selected_star_without_restricting_reference_index(tmp_path, monkeypatch):
+    root = tmp_path / "archive"
+    root.mkdir()
+    cache = tmp_path / "cache"
+    stars = [
+        {"name": "target", "ra": 10., "dec": 0., "mag": 4., "period_days": 1., "period_source": "test"},
+        {"name": "reference", "ra": 10.04, "dec": 0., "mag": 4., "period_days": None, "period_source": None},
+    ]
+    for star in stars:
+        (root / star["name"]).mkdir()
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: SimpleNamespace(target_name=kwargs["target_name"]))
+    candidate_indexes, builds = [], []
+
+    def candidates(query, names):
+        candidate_indexes.append(set(names))
+        other = "target" if query.target_name == "reference" else "reference"
+        return [(other,)]
+
+    def build(query, period, **kwargs):
+        builds.append((query.target_name, period, kwargs["bins"], set(kwargs["archived_names"])))
+        return {"bins": [], "references": [kwargs["candidates"][0][0]],
+                "reference_candidates_checked": [kwargs["candidates"][0][0]]}
+
+    monkeypatch.setattr(BuildWebSky, "_referenceCandidates", candidates)
+    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", build)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="target") == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="reference") == (1, 0)
+    assert builds == [("target", 1., 100, {"target", "reference"})] * 2 + [
+        ("reference", None, 1000, {"target", "reference"})]
+    assert all(names == {"target", "reference"} for names in candidate_indexes)
+    assert len(WebSkyCache.readIndex(cache, root)["stars"]) == 2
+    assert WebSkyCache.readCurve(cache, "reference")["curve"]["period_source"] is None
+    with pytest.raises(ValueError, match="Star is not in the sky index"):
+        BuildWebSky.buildPass(catalog(), root, cache, [], star_name="../missing")
+    assert len(builds) == 3
+
+
+def test_worker_star_command_line_forwards_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(BuildWebSky.cr, "parse", lambda config: object())
+    monkeypatch.setattr(BuildWebSky, "Catalog", lambda config: object())
+    monkeypatch.setattr(BuildWebSky, "_load_variable_stars", lambda: ([], 0))
+    calls = []
+
+    def build(*args, **kwargs):
+        calls.append(kwargs["star_name"])
+        return (1, 0)
+
+    monkeypatch.setattr(BuildWebSky, "buildPass", build)
+    assert BuildWebSky.main(["--once", "--star", "target name", "--cache-dir", str(tmp_path)]) == 0
+    assert calls == ["target name"]
+
+
 def test_worker_tracks_only_candidates_that_can_affect_selection(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     root.mkdir()

@@ -464,6 +464,11 @@ Temporarily, the worker builds curves only for stars with known periods; all
 archived stars remain eligible as comparison stars. Existing
 cached curves for stars without periods are left untouched and remain viewable,
 but are not refreshed.
+Use `--star "star name" --once` to force a rebuild of one exact indexed star,
+even when its cache is current or it has no known period (in which case its
+curve is unfolded). The full index remains available for reference selection.
+Without `--once`, the selected star is rebuilt on every scan; the same worker
+lock applies, so stop another worker using the cache before running this mode.
 Each pass checks the target and the ordered reference candidates examined up to
 and including the fifth usable reference (or all candidates if fewer than five
 are usable). Changes to their files, the relevant candidate order, or period

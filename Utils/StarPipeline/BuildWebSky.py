@@ -59,7 +59,7 @@ def _starFingerprint(star_dir):
     return digest.hexdigest()
 
 
-def buildPass(catalog, archive_path, cache_dir, variable_stars):
+def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
     """ Refresh the sky index and build missing or changed known-period curves.
 
     Arguments:
@@ -67,6 +67,10 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
         archive_path: [str or Path] Observation archive root.
         cache_dir: [str or Path] Sky cache root.
         variable_stars: [list] Variable-star metadata from the CSV catalogue.
+
+    Keyword arguments:
+        star_name: [str or None] Exact indexed star name to force rebuild, including
+            stars without a known period.
 
     Return:
         [tuple] Numbers of successfully built and failed curves.
@@ -77,7 +81,10 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
     cache_dir = Path(cache_dir).expanduser()
     stars = skyStars(catalog, archive_path, variable_stars)
     by_name = {star["name"]: star for star in stars}
-    period_stars = [star for star in stars if star["period_days"] is not None]
+    if star_name is not None and star_name not in by_name:
+        raise ValueError("Star is not in the sky index: {}".format(star_name))
+    selected_stars = ([by_name[star_name]] if star_name is not None
+                      else [star for star in stars if star["period_days"] is not None])
     writeJson(cache_dir / "index.json", {
         "version": CACHE_VERSION, "archive": str(archive_path), "stars": stars,
     })
@@ -91,15 +98,15 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
     built = 0
     failed = 0
     start_time = datetime.datetime.now(tz=datetime.timezone.utc)
-    for number, star in enumerate(period_stars, 1):
+    for number, star in enumerate(selected_stars, 1):
         name = star["name"]
         if number == 1:
-            print(f"{time.time()} Starting {name} ({number}/{len(period_stars)})")
+            print(f"{time.time()} Starting {name} ({number}/{len(selected_stars)})")
         else:
             elapsed_time = datetime.datetime.now(tz=datetime.timezone.utc) - start_time
             average_time = elapsed_time / (number - 1)
-            completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + average_time * (len(period_stars) - number + 1)
-            print(f"{time.time()} Starting {name} ({number}/{len(period_stars)}), estimated completion at {completion_time.isoformat()} {average_time.total_seconds()} seconds per star")
+            completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + average_time * (len(selected_stars) - number + 1)
+            print(f"{time.time()} Starting {name} ({number}/{len(selected_stars)}), estimated completion at {completion_time.isoformat()} {average_time.total_seconds()} seconds per star")
 
         previous = None
         try:
@@ -126,7 +133,7 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
                                           for dependency in dependencies]}
                 return hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
 
-            if previous and previous.get("error") is None:
+            if star_name is None and previous and previous.get("error") is None:
                 checked = previous.get("reference_candidates_checked")
                 exhausted = previous.get("reference_candidates_exhausted")
                 if (isinstance(checked, list) and isinstance(exhausted, bool)
@@ -152,7 +159,7 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
 
         except Exception as error:
             failed += 1
-            log.exception("Could not build %s (%d/%d)", name, number, len(period_stars))
+            log.exception("Could not build %s (%d/%d)", name, number, len(selected_stars))
             entry = {"version": CACHE_VERSION, "name": name, "signature": None,
                      "archive": str(archive_path), "error": str(error), "built_at": None, "curve": None}
             if previous and previous.get("archive") == str(archive_path) and previous.get("curve") is not None:
@@ -160,8 +167,8 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars):
                 entry["built_at"] = previous.get("built_at")
                 entry["star"] = previous.get("star")
             writeJson(curvePath(cache_dir, name), entry)
-    log.info("Pass complete: %d known-period stars (%d indexed), %d built, %d failed",
-             len(period_stars), len(stars), built, failed)
+    log.info("Pass complete: %d selected stars (%d indexed), %d built, %d failed",
+             len(selected_stars), len(stars), built, failed)
     return built, failed
 
 
@@ -182,6 +189,7 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, default=300,
                         help="Seconds to wait between complete archive scans (default: 300)")
     parser.add_argument("--once", action="store_true", help="Run one scan and exit")
+    parser.add_argument("--star", help="Force rebuild only this exact indexed star name on each scan")
     args = parser.parse_args(argv)
     if not 0 < args.interval < float("inf"):
         parser.error("--interval must be positive and finite")
@@ -199,12 +207,13 @@ def main(argv=None):
                 variable_stars, skipped = _load_variable_stars()
                 if skipped:
                     log.warning("Skipped %d invalid variable-star CSV entries", skipped)
-                _, failed = buildPass(catalog, args.archive_path, cache_dir, variable_stars)
+                _, failed = buildPass(catalog, args.archive_path, cache_dir, variable_stars,
+                                      star_name=args.star)
                 if args.once:
                     return 1 if failed else 0
             except (OSError, ValueError) as error:
                 log.exception("Sky worker pass failed: %s", error)
-                if args.once:
+                if args.once or args.star is not None:
                     return 1
             time.sleep(args.interval)
 
