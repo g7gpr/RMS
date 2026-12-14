@@ -612,16 +612,32 @@ def test_sky_view_loads_in_browser(tmp_path):
                   rows[1].cells[1].textContent === '7.00000' &&
                   rows[0].cells[2].textContent === 'not estimable';
                 const stationContext = current.getElementById('station-chart').getContext('2d');
-                const stationText = stationContext.fillText, positions = [], stationLabels = [];
+                const stationText = stationContext.fillText, positions = [], stationLabels = [], chartText = [];
                 const stationArc = stationContext.arc, dots = [];
                 stationContext.arc = function(x, y, ...rest) {
                   dots.push(x); return stationArc.call(this, x, y, ...rest);
                 };
                 const stationRect = stationContext.strokeRect, bounds = [];
+                const stationMove = stationContext.moveTo, stationLine = stationContext.lineTo;
+                const stationStroke = stationContext.stroke, referenceLines = [];
+                let lineStart, lineEnd;
+                stationContext.moveTo = function(x, y) {
+                  lineStart = [x, y]; return stationMove.call(this, x, y);
+                };
+                stationContext.lineTo = function(x, y) {
+                  lineEnd = [x, y]; return stationLine.call(this, x, y);
+                };
+                stationContext.stroke = function() {
+                  if (this.strokeStyle === 'rgba(200, 0, 0, 0.4)') {
+                    referenceLines.push({start: lineStart, end: lineEnd});
+                  }
+                  return stationStroke.call(this);
+                };
                 stationContext.strokeRect = function(x, y, width, height) {
                   bounds.push([x, x + width]); return stationRect.call(this, x, y, width, height);
                 };
                 stationContext.fillText = function(text, x, y, ...rest) {
+                  chartText.push(text);
                   if (/^-?\\d+\\.\\d{3}$/.test(text)) {
                     positions.push({left: x - this.measureText(text).width, align: this.textAlign});
                   }
@@ -637,7 +653,14 @@ def test_sky_view_loads_in_browser(tmp_path):
                   dots.every(x => x > bounds[0][0] && x < bounds[0][1]) &&
                   stationLabels.map(label => label.text).join(',') === 'AA0001,BB0001' &&
                   stationLabels.every((label, i) => Math.abs(label.x - dots[i]) < 1e-8);
-                if (!plotCorrect || !binCorrect || !axisSpacing || !stationLayout) {
+                const referenceLine = referenceLines.length === 1 &&
+                  referenceLines[0].start[0] === bounds[0][0] &&
+                  referenceLines[0].end[0] === bounds[0][1] &&
+                  referenceLines[0].start[1] === referenceLines[0].end[1] &&
+                  referenceLines[0].start[1] > 25 &&
+                  referenceLines[0].start[1] < current.getElementById('station-chart').getBoundingClientRect().height - 100 &&
+                  chartText.includes('Catalogue magnitude: 4.000');
+                if (!plotCorrect || !binCorrect || !axisSpacing || !stationLayout || !referenceLine) {
                   document.getElementById('result').textContent = 'FAIL: curve ' +
                     JSON.stringify({plotCorrect, binCorrect, axisSpacing, stationLayout, bounds, dots, stationLabels}); return;
                 }

@@ -283,6 +283,7 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.clearRect(0, 0, w, h);
   const xs = data.map(d => d.x), values = data.flatMap(d =>
     [d.mean + catalogMagnitude - (d.error || 0), d.mean + catalogMagnitude + (d.error || 0)]);
+  if (stationLabels) values.push(catalogMagnitude);
   let xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...values), ymax = Math.max(...values);
   if (limits) { xmin = limits[0]; xmax = limits[1]; }
   if (stationLabels) { xmin -= .5; xmax += .5; }
@@ -317,6 +318,14 @@ function drawPlot(canvas, data, xLabel, stationLabels = false, limits = null) {
   ctx.fillText(xLabel, w / 2 - 50, h - 10);
   ctx.save(); ctx.translate(15, h / 2 + 65); ctx.rotate(-Math.PI / 2);
   ctx.fillText('Catalogue-referenced magnitude', 0, 0); ctx.restore();
+  if (stationLabels) {
+    ctx.save(); ctx.strokeStyle = 'rgba(200, 0, 0, 0.4)'; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(margin.left, py(catalogMagnitude));
+    ctx.lineTo(w - margin.right, py(catalogMagnitude)); ctx.stroke();
+    ctx.fillStyle = '#a44'; ctx.textAlign = 'left';
+    ctx.fillText(`Catalogue magnitude: ${catalogMagnitude.toFixed(3)}`, margin.left, 16);
+    ctx.restore();
+  }
   if (!stationLabels && data.length > 1) {
     ctx.strokeStyle = '#ff7f0e';
     ctx.beginPath();
