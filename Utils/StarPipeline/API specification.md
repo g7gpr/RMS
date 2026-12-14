@@ -461,7 +461,7 @@ continuously, waiting `--interval` seconds (default 300) after each complete
 pass; `--once` runs one pass. The initial build of a large archive can take a
 long time. It publishes the star index first and each curve as it completes.
 Temporarily, the worker builds curves only for stars with known periods; all
-archived stars remain on the sky map and eligible as comparison stars. Existing
+archived stars remain eligible as comparison stars. Existing
 cached curves for stars without periods are left untouched and remain viewable,
 but are not refreshed.
 Each pass checks the target and the ordered reference candidates examined up to
@@ -488,15 +488,17 @@ period is left blank, the web app plots the unfolded differential light curve
 against Julian date, averaging observations into equal-width time bins;
 otherwise it generates the phase-folded query layout using phase bins.
 
-The sky explorer (`/sky`) displays archive star directories that match the
-loaded star catalogue in a perspective view from inside the celestial sphere.
+The sky explorer (`/sky`) displays indexed stars with available prebuilt light
+curves in a perspective view from inside the celestial sphere. It checks the
+curve cache when the map is loaded, so newly built curves appear on reload
+without restarting the web server. A previously built curve remains visible if
+its rebuild fails and the worker retained it.
 Drag continuously around the sky and use the mouse wheel or a two-finger pinch
 to zoom; the maximum diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Choosing a star in the
 map controls search centers it at a 5-degree diagonal field of view. Stars are
 labelled by catalogue name when the diagonal field of view is below 8 degrees; clicking
-the star on the map opens its light curve in the same tab. The worker refreshes the sky index, so newly
-archived stars appear without restarting the web server. Periods come from the nearest
+the star on the map opens its light curve in the same tab. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;
 CSV matches take precedence. Period-source labels are shown on the plot.
 The explorer selects up to five nearby archived reference stars within one

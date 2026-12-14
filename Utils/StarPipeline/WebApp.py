@@ -86,6 +86,25 @@ def _accepts_gzip(header):
     return qualities.get("gzip", qualities.get("*", 0.0)) > 0
 
 
+def _skyCurveError(entry, archive):
+    """ Return why a cached curve cannot be displayed, or None if available. """
+    if entry.get("archive") != archive:
+        return "Light curve has not been built for this archive yet"
+    curve = entry.get("curve")
+    if not isinstance(curve, dict):
+        return "Light curve unavailable: {}".format(entry.get("error"))
+    if curve.get("period_days") is not None and (
+        curve.get("x_min") != -FOLDED_PERIODS / 2.0
+        or curve.get("x_max") != FOLDED_PERIODS / 2.0
+    ):
+        return "Three-period light curve has not been built yet"
+    star = entry.get("star")
+    if (not isinstance(star, dict) or not isinstance(star.get("mag"), (int, float))
+            or not math.isfinite(star["mag"])):
+        return "Light-curve catalogue magnitude unavailable; rebuild the sky cache"
+    return None
+
+
 _HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -694,9 +713,22 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
 
             if parsed_path.path == "/api/sky/stars":
                 try:
-                    self._send_json(200, {"stars": readIndex(sky_cache_dir, archive_path)["stars"]})
+                    index = readIndex(sky_cache_dir, archive_path)
                 except (OSError, ValueError, KeyError) as error:
                     self._send_json(503, {"error": "Sky index unavailable; start the sky worker: {}".format(error)})
+                    return
+                available = []
+                for star in index["stars"]:
+                    try:
+                        entry = readCurve(sky_cache_dir, star["name"])
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, ValueError) as error:
+                        print("Sky light-curve cache unavailable for {}: {}".format(star["name"], error))
+                        continue
+                    if _skyCurveError(entry, index["archive"]) is None:
+                        available.append(star)
+                self._send_json(200, {"stars": available})
                 return
 
             if parsed_path.path.startswith("/profiles/") and parsed_path.path.endswith(".json"):
@@ -827,25 +859,12 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     except (OSError, ValueError) as error:
                         self._send_json(503, {"error": "Light-curve cache unavailable: {}".format(error)})
                         return
-                    if entry.get("archive") != index["archive"]:
-                        self._send_json(503, {"error": "Light curve has not been built for this archive yet"})
-                        return
-                    if entry.get("curve") is None:
-                        self._send_json(503, {"error": "Light curve unavailable: {}".format(entry.get("error"))})
+                    unavailable = _skyCurveError(entry, index["archive"])
+                    if unavailable:
+                        self._send_json(503, {"error": unavailable})
                         return
                     curve = entry["curve"]
-                    if curve.get("period_days") is not None and (
-                        curve.get("x_min") != -FOLDED_PERIODS / 2.0
-                        or curve.get("x_max") != FOLDED_PERIODS / 2.0
-                    ):
-                        self._send_json(503, {"error": "Three-period light curve has not been built yet"})
-                        return
-                    cached_star = entry.get("star")
-                    if (not isinstance(cached_star, dict)
-                            or not isinstance(cached_star.get("mag"), (int, float))
-                            or not math.isfinite(cached_star["mag"])):
-                        self._send_json(503, {"error": "Light-curve catalogue magnitude unavailable; rebuild the sky cache"})
-                        return
+                    cached_star = entry["star"]
                     warning = entry.get("error")
                     if cached_star != star and not warning:
                         warning = "Star metadata changed; a rebuild is pending"

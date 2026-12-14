@@ -412,7 +412,7 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         constellation_data = request("/api/sky/constellations")
         assert len(constellation_data["lines"]) > 600
         assert len(constellation_data["boundaries"]) > 12000
-        assert request("/api/sky/stars")["stars"] == [star, reference]
+        assert request("/api/sky/stars")["stars"] == []
         with pytest.raises(HTTPError) as error:
             request("/api/sky/query", {"name": "../invalid"})
         assert error.value.code == 400
@@ -429,6 +429,7 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
             request("/api/sky/query", {"name": "target"})
         assert error.value.code == 503
         assert "Three-period" in error.value.read().decode()
+        assert request("/api/sky/stars")["stars"] == []
         curve = WebSky.binnedLightCurve(FakeQuery(), None)
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), {
             "version": WebSkyCache.CACHE_VERSION, "name": "target", "star": star,
@@ -441,6 +442,8 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         assert result["star"] == star
         assert result["prediction"] is None
         assert result["warning"] is None
+        assert request("/api/sky/stars")["stars"] == [star]
+        assert WebSkyCache.readIndex(cache, tmp_path)["stars"] == [star, reference]
         selection = {"name": "target", "bin_index": curve["bins"][0]["index"],
                      "stations": ["AA0001", "BB0001"]}
         with pytest.raises(HTTPError) as error:
@@ -510,6 +513,7 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
             request("/api/sky/query", {"name": "target"})
         assert error.value.code == 503
         assert "catalogue magnitude unavailable" in error.value.read().decode()
+        assert request("/api/sky/stars")["stars"] == []
         folded_selection = {**selection, "bin_index": folded["bins"][0]["index"]}
         with pytest.raises(HTTPError) as error:
             request("/api/sky/station-curves", folded_selection)
@@ -518,7 +522,16 @@ def test_authenticated_sky_query_endpoints(tmp_path, monkeypatch):
         cached["error"] = "rebuild failed"
         WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
         assert request("/api/sky/query", {"name": "target"})["warning"] == "rebuild failed"
+        assert request("/api/sky/stars")["stars"] == [star]
+        cached["archive"] = "/another/archive"
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        assert request("/api/sky/stars")["stars"] == []
+        cached["archive"] = str(tmp_path.resolve())
+        cached["curve"] = None
+        WebSkyCache.writeJson(WebSkyCache.curvePath(cache, "target"), cached)
+        assert request("/api/sky/stars")["stars"] == []
         WebSkyCache.curvePath(cache, "target").write_text("invalid json")
+        assert request("/api/sky/stars")["stars"] == []
         with pytest.raises(HTTPError) as error:
             request("/api/sky/query", {"name": "target"})
         assert error.value.code == 503
