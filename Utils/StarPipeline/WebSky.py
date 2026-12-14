@@ -191,22 +191,22 @@ def _selectReferences(query, archived_names, candidates=None):
     started = time.perf_counter()
     target = query._getObservations(query.target_name)
     elapsed = time.perf_counter() - started
-    print(f"{time.time()} Loaded {len(target)} target observations for {query.target_name} in {elapsed:.3f} seconds")
+    #print(f"{time.time()} Loaded {len(target)} target observations for {query.target_name} in {elapsed:.3f} seconds")
     if not len(target):
         raise ValueError("No target observations are available")
     started = time.perf_counter()
     target_frames = set(zip(target["jd"], target["station"]))
     elapsed = time.perf_counter() - started
-    print(f"{time.time()} Built {len(target_frames)} target frame keys for {query.target_name} in {elapsed:.3f} seconds")
+    #print(f"{time.time()} Built {len(target_frames)} target frame keys for {query.target_name} in {elapsed:.3f} seconds")
     stations = set(target["station"])
 
-    print(f"{time.time()} Starting _referenceCandidates for {len(archived_names)} archived names")
+    #print(f"{time.time()} Starting _referenceCandidates for {len(archived_names)} archived names")
     if candidates is None:
         candidates = _referenceCandidates(query, archived_names)
     references = []
     reference_observations = {}
     checked = []
-    print(f"{time.time()} Starting to iterate over {len(candidates)} candidates in {len(target_frames)} target frames for {query.target_name}")
+    #print(f"{time.time()} Starting to iterate over {len(candidates)} candidates in {len(target_frames)} target frames for {query.target_name}")
     for candidate in candidates:
         checked.append(candidate[0])
         #print(f"{time.time()} Checking candidate {candidate[0]} for {query.target_name}")
