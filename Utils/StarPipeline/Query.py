@@ -22,6 +22,7 @@ import tarfile
 import copy
 import time
 from functools import wraps
+import tqdm
 
 import RMS.ConfigReader as cr
 
