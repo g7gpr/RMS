@@ -288,6 +288,47 @@ def _differentialArrays(target, reference_observations):
     return np.concatenate(date_parts), np.concatenate(magnitude_parts), np.concatenate(station_parts)
 
 
+def stationLightCurves(query, references, stations, bins=1000):
+    """ Compute unfolded, station-resolved differential light curves.
+
+    Arguments:
+        query: [Query] Target query and observation archive.
+        references: [list] Previously selected comparison star names.
+        stations: [list] Station identifiers to include.
+
+    Keyword arguments:
+        bins: [int] Number of equal-width bins across the combined date range.
+
+    Return:
+        [list] Per-station lists of binned Julian dates, means and standard errors.
+    """
+    selected = set(stations)
+    target = query._getObservations(query.target_name, selected)
+    references_data = [query._getObservations(name, selected) for name in references]
+    dates, magnitudes, station_ids = _differentialArrays(target, references_data)
+    if not len(dates):
+        raise ValueError("No differential observations with matching references for selected stations")
+    start, end = float(np.min(dates)), float(np.max(dates))
+    span = end - start
+    result = []
+    for station in stations:
+        mask = station_ids == station
+        x, values = dates[mask], magnitudes[mask]
+        if not len(x):
+            result.append({"station": station, "bins": []})
+            continue
+        indices = (np.minimum(((x - start) / span * bins).astype(int), bins - 1)
+                   if span else np.zeros(len(x), dtype=int))
+        order = np.argsort(indices, kind="stable")
+        x, values, indices = x[order], values[order], indices[order]
+        edges = np.r_[0, np.flatnonzero(np.diff(indices)) + 1, len(indices)]
+        result.append({"station": station, "bins": [
+            {"x": float(np.mean(x[left:right])), **_statistics(values[left:right])}
+            for left, right in zip(edges[:-1], edges[1:])
+        ]})
+    return result
+
+
 def binnedLightCurve(query, period_days, bins=1000, archived_names=None, candidates=None):
     """ Calculate station-resolved bins over three distinct folded periods.
 

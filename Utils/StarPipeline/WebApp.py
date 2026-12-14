@@ -49,7 +49,7 @@ from Utils.StarPipeline.Plots import (plotQueryLayout, plotUnfoldedDifferential,
                                       _default_gcvs_catalog, _world_coastline_segments)
 from Utils.StarPipeline.Cache import getStationCoordinates
 from Utils.StarPipeline.Query import Query
-from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellationLines
+from Utils.StarPipeline.WebSky import FOLDED_PERIODS, constellationLines, stationLightCurves
 from Utils.StarPipeline.WebSkyCache import DEFAULT_CACHE_DIR, readCurve, readIndex
 
 
@@ -877,6 +877,35 @@ def create_handler(catalog, archive_path, output_dir, username, password, sky_ca
                     self._send_json(200, {"coordinates": coordinates,
                                           "missing": [name for name in names if name not in coordinates],
                                           "coastlines": _world_coastline_segments()})
+                    return
+
+                if parsed_path.path == "/api/sky/station-curves":
+                    name, names, bin_index = data.get("name"), data.get("stations"), data.get("bin_index")
+                    if (not isinstance(name, str) or not isinstance(names, list) or not names
+                            or len(names) > 1000
+                            or not all(isinstance(item, str) and item for item in names)
+                            or len(set(names)) != len(names)
+                            or isinstance(bin_index, bool) or not isinstance(bin_index, int)):
+                        raise ValueError("A star, bin index and non-empty list of unique station names are required")
+                    index = readIndex(sky_cache_dir, archive_path)
+                    star = next((item for item in index["stars"] if item["name"] == name), None)
+                    if star is None:
+                        raise ValueError("Star is not in the sky index")
+                    entry = readCurve(sky_cache_dir, name)
+                    if entry.get("archive") != index["archive"] or entry.get("curve") is None:
+                        raise ValueError("Light curve is not available for this archive")
+                    curve = entry["curve"]
+                    bin_data = next((item for item in curve["bins"] if item["index"] == bin_index), None)
+                    if bin_data is None or not set(names).issubset({item["station"] for item in bin_data["stations"]}):
+                        raise ValueError("Stations must belong to the selected light-curve bin")
+                    cached_star = entry.get("star")
+                    if not isinstance(cached_star, dict) or not isinstance(cached_star.get("mag"), (int, float)):
+                        raise ValueError("Light-curve catalogue magnitude unavailable; rebuild the sky cache")
+                    query = Query(cached_star["ra"], cached_star["dec"], catalog=catalog,
+                                  archive_path=archive_path, target_name=name)
+                    curves = stationLightCurves(query, curve["references"], names)
+                    self._send_json(200, {"stations": curves, "catalog_magnitude": cached_star["mag"],
+                                          "references": curve["references"]})
                     return
 
                 if parsed_path.path == "/api/candidates":
