@@ -804,6 +804,8 @@ class Query:
         frame_dict = {}
 
         for star_name in star_names:
+            start_time = time.perf_counter()
+            print("Getting observations for star:", star_name)
             if target_stations is None:
                 observations = self._getObservations(star_name)
                 target_stations = set(
@@ -834,7 +836,8 @@ class Query:
                     "ra_obs": float(obs["ra_obs"]),
                     "dec_obs": float(obs["dec_obs"]),
                 }
-
+            elapsed = time.perf_counter() - start_time
+            print(f"Retrieved {len(observations)} observations for star {star_name} in {elapsed:.3f} seconds")
         self._frame_dict = frame_dict
         return frame_dict
 
