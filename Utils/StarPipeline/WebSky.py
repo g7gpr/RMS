@@ -217,8 +217,7 @@ def _selectReferences(query, archived_names, candidates=None):
         started = time.perf_counter()
         matched = any((observation["jd"], observation["station"]) in target_frames for observation in observations)
         elapsed = time.perf_counter() - started
-        #print(f"{time.time()} Checked coincident frames for candidate {candidate[0]} of {query.target_name} "
-              f"in {elapsed:.3f} seconds; match={matched}")
+        #print(f"{time.time()} Checked coincident frames for candidate {candidate[0]} of {query.target_name} in {elapsed:.3f} seconds; match={matched}")
         if matched:
             references.append(candidate[0])
             reference_observations[candidate[0]] = observations
