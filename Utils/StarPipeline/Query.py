@@ -45,9 +45,9 @@ def _profiledQueryMethod(method):
             self._profile_depth -= 1
             if outermost:
                 elapsed = time.perf_counter() - started
-                self._record_profile_time("operation_seconds", elapsed)
+                self._recordProfileTime("operation_seconds", elapsed)
                 if method.__name__ == "differentialLightCurve":
-                    self._record_profile_time("differential_query_seconds", elapsed)
+                    self._recordProfileTime("differential_query_seconds", elapsed)
                 self._finish_profile(started)
                 self.__dict__.setdefault("_profile_history", []).append(
                     copy.deepcopy(self.time_profile)
