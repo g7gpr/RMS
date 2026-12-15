@@ -19,7 +19,7 @@ from Utils.StarPipeline.Query import Query
 from Utils.StarPipeline.WebApp import _load_variable_stars
 from Utils.StarPipeline.WebSky import FOLDED_PERIODS, _referenceCandidates, binnedLightCurve, skyStars
 from Utils.StarPipeline.WebSkyCache import (
-    CACHE_VERSION, DEFAULT_CACHE_DIR, curvePath, readCurve, writeJson,
+    CACHE_VERSION, DEFAULT_CACHE_DIR, curvePath, writeJson,
 )
 
 
@@ -60,7 +60,7 @@ def _starFingerprint(star_dir):
 
 
 def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
-    """ Refresh the sky index and build missing or changed curves.
+    """ Refresh the sky index and build missing curves.
 
     Arguments:
         catalog: [Catalog] Loaded star catalogue.
@@ -69,7 +69,7 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
         variable_stars: [list] Variable-star metadata from the CSV catalogue.
 
     Keyword arguments:
-        star_name: [str or None] Exact indexed star name to force rebuild, including
+        star_name: [str or None] Exact indexed star name to build, including
             stars without a known period.
 
     Return:
@@ -99,6 +99,8 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
     start_time = datetime.datetime.now(tz=datetime.timezone.utc)
     for number, star in enumerate(selected_stars, 1):
         name = star["name"]
+        if curvePath(cache_dir, name).exists():
+            continue
         if number == 1:
             print(f"{time.time()} Starting {name} ({number}/{len(selected_stars)})")
         else:
@@ -107,21 +109,12 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
             completion_time = datetime.datetime.now(tz=datetime.timezone.utc) + average_time * (len(selected_stars) - number + 1)
             print(f"{time.time()} Starting {name} ({number}/{len(selected_stars)}), estimated completion at {completion_time.isoformat()} {average_time.total_seconds()} seconds per star")
 
-        previous = None
         try:
-            try:
-                previous = readCurve(cache_dir, name)
-            except FileNotFoundError:
-                pass
-            except (ValueError, json.JSONDecodeError) as error:
-                log.warning("Ignoring invalid cache entry for %s: %s", name, error)
-
             #print(f"{time.time()} Starting query at ra={star['ra']:.3f}, dec={star['dec']:.3f}")
             query = Query(star["ra"], star["dec"], catalog=catalog,
                           archive_path=archive_path, target_name=name)
             #print(f"{time.time()} Finding candidates for {name}")
             candidates = _referenceCandidates(query, by_name)
-            candidate_names = [candidate[0] for candidate in candidates]
 
             def signature(checked):
                 dependencies = sorted({name} | set(checked))
@@ -132,14 +125,6 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
                                           for dependency in dependencies]}
                 return hashlib.sha256(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
 
-            if star_name is None and previous and previous.get("error") is None:
-                checked = previous.get("reference_candidates_checked")
-                exhausted = previous.get("reference_candidates_exhausted")
-                if (isinstance(checked, list) and isinstance(exhausted, bool)
-                        and candidate_names[:len(checked)] == checked
-                        and (not exhausted or len(candidate_names) == len(checked))
-                        and previous.get("signature") == signature(checked)):
-                    continue
             #print(f"{time.time()} Starting binned light curve computation for {name} with period {star['period_days']} days")
             curve = binnedLightCurve(query, star["period_days"],
                                        bins=100 if star["period_days"] else 1000,
@@ -161,10 +146,6 @@ def buildPass(catalog, archive_path, cache_dir, variable_stars, star_name=None):
             log.exception("Could not build %s (%d/%d)", name, number, len(selected_stars))
             entry = {"version": CACHE_VERSION, "name": name, "signature": None,
                      "archive": str(archive_path), "error": str(error), "built_at": None, "curve": None}
-            if previous and previous.get("archive") == str(archive_path) and previous.get("curve") is not None:
-                entry["curve"] = previous["curve"]
-                entry["built_at"] = previous.get("built_at")
-                entry["star"] = previous.get("star")
             writeJson(curvePath(cache_dir, name), entry)
     log.info("Pass complete: %d selected stars (%d indexed), %d built, %d failed",
              len(selected_stars), len(stars), built, failed)
@@ -188,7 +169,7 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, default=300,
                         help="Seconds to wait between complete archive scans (default: 300)")
     parser.add_argument("--once", action="store_true", help="Run one scan and exit")
-    parser.add_argument("--star", help="Force rebuild only this exact indexed star name on each scan")
+    parser.add_argument("--star", help="Build only this exact indexed star if its curve file is missing")
     args = parser.parse_args(argv)
     if not 0 < args.interval < float("inf"):
         parser.error("--interval must be positive and finite")

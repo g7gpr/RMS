@@ -463,11 +463,12 @@ long time. It publishes the star index first and each curve as it completes.
 The worker builds curves for every indexed archive star; stars without a known
 period receive unfolded curves. All indexed stars remain eligible as
 comparison stars.
-Use `--star "star name" --once` to force a rebuild of one exact indexed star,
-even when its cache is current or it has no known period (in which case its
-curve is unfolded). The full index remains available for reference selection.
-Without `--once`, the selected star is rebuilt on every scan; the same worker
-lock applies, so stop another worker using the cache before running this mode.
+The worker skips any star whose curve file already exists, even if the file is
+stale, invalid, or records a previous build error. Remove that file to allow a
+new build. Use `--star "star name" --once` to build only that exact indexed
+star if its curve file is missing, including stars without a known period.
+The full index remains available for reference selection. The same worker lock
+applies, so stop another worker using the cache before running this mode.
 Each pass checks the target and the ordered reference candidates examined up to
 and including the fifth usable reference (or all candidates if fewer than five
 are usable). Changes to their files, the relevant candidate order, or period

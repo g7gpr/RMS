@@ -973,7 +973,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
         server.server_close()
 
 
-def test_worker_rebuilds_changed_target_reference_and_metadata(tmp_path, monkeypatch):
+def test_worker_skips_existing_curves_after_observation_and_metadata_changes(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     root.mkdir()
     cache = tmp_path / "cache"
@@ -1002,19 +1002,22 @@ def test_worker_rebuilds_changed_target_reference_and_metadata(tmp_path, monkeyp
     assert len(WebSkyCache.readIndex(cache, root)["stars"]) == 2
     assert WebSkyCache.curvePath(cache, "reference").exists()
     assert calls == [1., None]
+    original = WebSkyCache.curvePath(cache, "target").read_bytes()
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     (root / "reference" / "AA0001" / "session.npy").write_bytes(b"new observation")
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (2, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     stars[0]["period_days"] = 2.
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
-    assert len(calls) == 5
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    assert len(calls) == 2
+    assert WebSkyCache.curvePath(cache, "target").read_bytes() == original
+    assert WebSkyCache.readIndex(cache, root)["stars"][0]["period_days"] == 2.
     assert WebSkyCache.readCurve(cache, "target")["curve"]["period_source"] == "test"
     stars[1]["period_days"] = 3.
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     assert WebSkyCache.curvePath(cache, "reference").exists()
 
 
-def test_worker_forces_selected_star_without_restricting_reference_index(tmp_path, monkeypatch):
+def test_worker_selects_missing_star_without_restricting_reference_index(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     root.mkdir()
     cache = tmp_path / "cache"
@@ -1040,12 +1043,12 @@ def test_worker_forces_selected_star_without_restricting_reference_index(tmp_pat
 
     monkeypatch.setattr(BuildWebSky, "_referenceCandidates", candidates)
     monkeypatch.setattr(BuildWebSky, "binnedLightCurve", build)
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (2, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="target") == (1, 0)
+    assert not WebSkyCache.curvePath(cache, "reference").exists()
+    assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="target") == (0, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="reference") == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="reference") == (0, 0)
     assert builds == [
-        ("target", 1., 100, {"target", "reference"}),
-        ("reference", None, 1000, {"target", "reference"}),
         ("target", 1., 100, {"target", "reference"}),
         ("reference", None, 1000, {"target", "reference"}),
     ]
@@ -1054,7 +1057,7 @@ def test_worker_forces_selected_star_without_restricting_reference_index(tmp_pat
     assert WebSkyCache.readCurve(cache, "reference")["curve"]["period_source"] is None
     with pytest.raises(ValueError, match="Star is not in the sky index"):
         BuildWebSky.buildPass(catalog(), root, cache, [], star_name="../missing")
-    assert len(builds) == 4
+    assert len(builds) == 2
 
 
 def test_worker_star_command_line_forwards_selection(tmp_path, monkeypatch):
@@ -1072,7 +1075,7 @@ def test_worker_star_command_line_forwards_selection(tmp_path, monkeypatch):
     assert calls == ["target name"]
 
 
-def test_worker_tracks_only_candidates_that_can_affect_selection(tmp_path, monkeypatch):
+def test_worker_skips_candidate_search_and_fingerprinting_for_existing_curve(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     root.mkdir()
     cache = tmp_path / "cache"
@@ -1116,14 +1119,16 @@ def test_worker_tracks_only_candidates_that_can_affect_selection(tmp_path, monke
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     assert "later" not in fingerprints
     (root / "unmatched" / "session.npy").write_bytes(b"new")
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     (root / "ref5" / "session.npy").write_bytes(b"new")
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     candidate_names.insert(0, candidate_names.pop())
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     candidate_names.append("target")
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    assert len(candidate_calls) == 1
+    assert fingerprints == []
 
 
 def test_reference_selection_reuses_supplied_candidates(monkeypatch):
@@ -1158,7 +1163,7 @@ def test_reference_selection_records_failed_candidates_and_stops_at_five():
     assert recorded == checked == names[:-1]
 
 
-def test_worker_rechecks_when_exhausted_candidate_list_grows(tmp_path, monkeypatch):
+def test_worker_skips_when_exhausted_candidate_list_grows(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     root.mkdir()
     cache = tmp_path / "cache"
@@ -1177,10 +1182,10 @@ def test_worker_rechecks_when_exhausted_candidate_list_grows(tmp_path, monkeypat
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
     names.append("second")
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
 
 
-def test_worker_keeps_previous_curve_on_failure(tmp_path, monkeypatch):
+def test_worker_does_not_retry_existing_failure_file(tmp_path, monkeypatch):
     root = tmp_path / "archive"
     (root / "target").mkdir(parents=True)
     cache = tmp_path / "cache"
@@ -1189,10 +1194,6 @@ def test_worker_keeps_previous_curve_on_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
     monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: FakeQuery())
     monkeypatch.setattr(BuildWebSky, "_referenceCandidates", lambda *args: [])
-    monkeypatch.setattr(BuildWebSky, "binnedLightCurve", lambda *args, **kwargs: {
-        "bins": [1], "references": [], "reference_candidates_checked": []})
-    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (1, 0)
-    (root / "target" / "new.npy").write_bytes(b"new")
 
     def fail(*args, **kwargs):
         raise ValueError("no coincident observations")
@@ -1200,6 +1201,24 @@ def test_worker_keeps_previous_curve_on_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(BuildWebSky, "binnedLightCurve", fail)
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 1)
     result = WebSkyCache.readCurve(cache, "target")
-    assert result["curve"]["bins"] == [1]
+    assert result["curve"] is None
     assert result["error"] == "no coincident observations"
+    assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 0)
+    WebSkyCache.curvePath(cache, "target").unlink()
     assert BuildWebSky.buildPass(catalog(), root, cache, []) == (0, 1)
+
+
+@pytest.mark.parametrize("content", [b"invalid JSON", b'{"version": -1}', b""])
+def test_worker_does_not_replace_invalid_curve_file(tmp_path, monkeypatch, content):
+    root = tmp_path / "archive"
+    (root / "target").mkdir(parents=True)
+    cache = tmp_path / "cache"
+    stars = [{"name": "target", "ra": 10., "dec": 0., "mag": 4.,
+              "period_days": 1., "period_source": "test"}]
+    monkeypatch.setattr(BuildWebSky, "skyStars", lambda *args: stars)
+    monkeypatch.setattr(BuildWebSky, "Query", lambda *args, **kwargs: pytest.fail("unexpected query"))
+    path = WebSkyCache.curvePath(cache, "target")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    assert BuildWebSky.buildPass(catalog(), root, cache, [], star_name="target") == (0, 0)
+    assert path.read_bytes() == content
