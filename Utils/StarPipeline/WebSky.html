@@ -90,6 +90,7 @@ let stars = [], curve = null, catalogMagnitude = null, prediction = null, select
 let stationMap = null;
 let individualCurves = null, individualRequest = 0;
 let camera = SkyGeometry.camera(), drag = null, skyLines = [], skyBoundaries = [], visibleStars = [];
+let mapDataPromise = null, navigation = 0;
 const skyPointers = new Map();
 let pointerPosition = null;
 const status = (text, error = false) => { $('status').textContent = text; $('status').className = error ? 'error' : ''; };
@@ -179,7 +180,8 @@ function drawMap() {
 }
 function openStar(name) {
   if (!stars.some(star => star.name === name)) { status('Choose an archived star from the list.', true); return; }
-  window.location.href = '/sky?star=' + encodeURIComponent(name);
+  history.pushState(null, '', '/sky?star=' + encodeURIComponent(name));
+  start();
 }
 function centerSearchedStar(reportError = true) {
   const star = stars.find(item => item.name === $('find-star').value);
@@ -558,39 +560,64 @@ $('curve').addEventListener('click', e => {
 $('back').onclick = () => { individualRequest++; $('bin-view').hidden = true; $('curve-view').hidden = false; drawCurve(); };
 window.addEventListener('resize', () => { drawMap(); drawCurve(); drawStationChart(); drawStationMap(); drawIndividualCurves(); });
 
+$('page-nav').querySelector('a[href="/sky"]').addEventListener('click', event => {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  history.pushState(null, '', '/sky');
+  start();
+});
+window.addEventListener('popstate', start);
+
 async function start() {
+  const request = ++navigation;
   const name = new URLSearchParams(location.search).get('star');
-  if (name) {
-    $('title').textContent = name;
-    status('Loading prebuilt light curve…');
-    const result = await json('/api/sky/query', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})
-    });
-    curve = result.curve;
-    catalogMagnitude = result.star.mag;
-    prediction = result.prediction;
-    $('prediction-info').textContent = prediction
-      ? `Purple line: GCVS estimate (${prediction.name})`
-      : (result.prediction_warning ? `GCVS prediction unavailable: ${result.prediction_warning}` : '');
-    $('curve-info').textContent = (curve.period_days
-      ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
-      : 'No known period; unfolded across the full observation range') +
-      ` | Catalogue magnitude: ${catalogMagnitude.toFixed(3)}` +
-      ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}` +
-      (result.built_at ? ` | Built ${new Date(result.built_at * 1000).toISOString()}` : '');
-    $('curve-view').hidden = false;
-    status(result.warning ? `Showing a previous curve: ${result.warning}` : '', !!result.warning);
-    drawCurve(); return;
+  individualRequest++; selectedBin = null;
+  $('map-view').hidden = true; $('curve-view').hidden = true; $('bin-view').hidden = true;
+  document.body.classList.toggle('map-page', !name);
+  $('title').textContent = name || 'Archived stars';
+  try {
+    if (name) {
+      status('Loading prebuilt light curve…');
+      const result = await json('/api/sky/query', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})
+      });
+      if (request !== navigation) return;
+      curve = result.curve;
+      catalogMagnitude = result.star.mag;
+      prediction = result.prediction;
+      $('prediction-info').textContent = prediction
+        ? `Purple line: GCVS estimate (${prediction.name})`
+        : (result.prediction_warning ? `GCVS prediction unavailable: ${result.prediction_warning}` : '');
+      $('curve-info').textContent = (curve.period_days
+        ? `Period ${curve.period_days} d (${curve.period_source}); epoch JD ${curve.epoch_jd.toFixed(5)}`
+        : 'No known period; unfolded across the full observation range') +
+        ` | Catalogue magnitude: ${catalogMagnitude.toFixed(3)}` +
+        ` | ${curve.bin_count} bins | References: ${curve.references.join(', ')}` +
+        (result.built_at ? ` | Built ${new Date(result.built_at * 1000).toISOString()}` : '');
+      $('curve-view').hidden = false;
+      status(result.warning ? `Showing a previous curve: ${result.warning}` : '', !!result.warning);
+      drawCurve(); return;
+    }
+    status('Loading sky map…');
+    if (!mapDataPromise) {
+      mapDataPromise = Promise.all([json('/api/sky/stars'), json('/api/sky/constellations')])
+        .then(([result, constellations]) => {
+          stars = result.stars.map(star => ({...star, vector: SkyGeometry.vector(star.ra, star.dec)}));
+          skyLines = prepareSegments(constellations.lines);
+          skyBoundaries = prepareSegments(constellations.boundaries);
+        }).catch(error => {
+          mapDataPromise = null;
+          throw error;
+        });
+    }
+    await mapDataPromise;
+    if (request !== navigation) return;
+    $('map-view').hidden = false; status(''); drawMap();
+  } catch (error) {
+    if (request === navigation) status(error.message || String(error), true);
   }
-  const [result, constellations] = await Promise.all([
-    json('/api/sky/stars'), json('/api/sky/constellations')
-  ]);
-  stars = result.stars.map(star => ({...star, vector: SkyGeometry.vector(star.ra, star.dec)}));
-  skyLines = prepareSegments(constellations.lines);
-  skyBoundaries = prepareSegments(constellations.boundaries);
-  $('map-view').hidden = false; status(''); drawMap();
 }
-start().catch(error => status(error.message || String(error), true));
+start();
 </script>
 </body>
 </html>

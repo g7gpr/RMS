@@ -604,12 +604,15 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
         "archive": str(tmp_path.resolve()), "curve": curve, "error": None, "built_at": 1,
     })
     handler = WebApp.create_handler(catalog(), tmp_path, tmp_path / "output", "user", "pass", cache)
+    map_requests = []
 
     class ProbeHandler(handler):
         def _authorized(self):
             return True
 
         def do_GET(self):
+            if self.path in ("/api/sky/stars", "/api/sky/constellations"):
+                map_requests.append(self.path)
             if self.path != "/probe":
                 return super().do_GET()
             body = b"""<!doctype html><body><p id="result">WAIT</p>
@@ -706,8 +709,6 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
               touch('pointerup', 1, cx, cy);
               const cancelledDidNotOpen = win.location.search === '';
               evaluate('SkyGeometry.center(camera, 20, 80, 5); drawMap()');
-              canvasElement.dispatchEvent(new win.PointerEvent('pointerdown', options));
-              canvasElement.dispatchEvent(new win.PointerEvent('pointerup', options));
               const passed = canvas.left === 0 && canvas.top === 0 &&
                 canvas.width === win.innerWidth && canvas.height === win.innerHeight &&
                 doc.getElementById('status').textContent === '' &&
@@ -719,6 +720,8 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                 minZoom && continuedPan && pinchDidNotOpen && cancelledDidNotOpen &&
                 noLabelsAtEight && labelsBelowEight;
               if (!passed) { document.getElementById('result').textContent = 'FAIL: map'; return; }
+              canvasElement.dispatchEvent(new win.PointerEvent('pointerdown', options));
+              canvasElement.dispatchEvent(new win.PointerEvent('pointerup', options));
               const curveTimer = setInterval(() => {
                 const current = frame.contentDocument;
                 if (!current || frame.contentWindow.location.search !== '?star=target' ||
@@ -907,7 +910,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                         !colors.includes('#0072b2') || !colors.includes('#d55e00')) {
                       document.getElementById('result').textContent = 'FAIL: individual chart'; return;
                     }
-                    curveWin.eval(`window.pendingStationResponse = null;
+                    curveWin.eval(`window.savedJson = json; window.pendingStationResponse = null;
                       json = () => new Promise(resolve => { window.pendingStationResponse = resolve; });`);
                     button.click();
                     checks[0].checked = false;
@@ -917,6 +920,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                       if (!individual.hidden || current.getElementById('individual-status').textContent) {
                         document.getElementById('result').textContent = 'FAIL: stale station response'; return;
                       }
+                      curveWin.eval('json = window.savedJson');
                       current.querySelector('#page-nav a[href="/sky"]').click();
                       const returnTimer = setInterval(() => {
                         const restored = frame.contentDocument;
@@ -924,7 +928,20 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                             frame.contentWindow.location.search || !restored.getElementById('map-view') ||
                             restored.getElementById('map-view').hidden) return;
                         clearInterval(returnTimer);
-                        document.getElementById('result').textContent = 'PASS';
+                        if (restored !== doc || Math.abs(curveWin.eval('camera.fov') - 5) > 1e-8) {
+                          document.getElementById('result').textContent = 'FAIL: map reloaded'; return;
+                        }
+                        curveWin.history.back();
+                        const backTimer = setInterval(() => {
+                          if (curveWin.location.search !== '?star=target' || current.getElementById('curve-view').hidden) return;
+                          clearInterval(backTimer);
+                          curveWin.history.forward();
+                          const forwardTimer = setInterval(() => {
+                            if (curveWin.location.search || current.getElementById('map-view').hidden) return;
+                            clearInterval(forwardTimer);
+                            document.getElementById('result').textContent = 'PASS';
+                          }, 50);
+                        }, 50);
                       }, 50);
                     }, 0);
                   }, 50);
@@ -949,6 +966,7 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
             capture_output=True, text=True, timeout=30, check=True,
         )
         assert '<p id="result">PASS</p>' in result.stdout, result.stdout + result.stderr
+        assert sorted(map_requests) == ["/api/sky/constellations", "/api/sky/stars"]
     finally:
         server.shutdown()
         thread.join()

@@ -495,7 +495,8 @@ otherwise it generates the phase-folded query layout using phase bins.
 The sky explorer (`/sky`) displays indexed stars with available prebuilt light
 curves in a perspective view from inside the celestial sphere. It checks the
 curve cache when the map is loaded, so newly built curves appear on reload
-without restarting the web server. A previously built curve remains visible if
+without restarting the web server. Returning from a light curve reuses the map
+data and viewing position; reload the page to see newly built curves. A previously built curve remains visible if
 its rebuild fails and the worker retained it.
 Drag continuously around the sky and use the mouse wheel or a two-finger pinch
 to zoom; the maximum diagonal field of view is 90 degrees. Constellation figures and J2000
