@@ -500,7 +500,8 @@ its rebuild fails and the worker retained it.
 Drag continuously around the sky and use the mouse wheel or a two-finger pinch
 to zoom; the maximum diagonal field of view is 90 degrees. Constellation figures and J2000
 boundaries are drawn from the catalogues in `share/`. Choosing a star in the
-map controls search centers it at a 5-degree diagonal field of view. Stars are
+map controls search centers it at a 5-degree diagonal field of view. Press
+Ctrl-F on the sky map to open and focus the star search. Stars are
 labelled by catalogue name when the diagonal field of view is below 8 degrees; clicking
 the star on the map opens its light curve in the same tab. Periods come from the nearest
 catalogue match within 0.1 degrees of GCVS and `VariableStars.csv` positions;

@@ -207,6 +207,16 @@ $('map-menu-button').onclick = () => {
   controls.hidden = !controls.hidden;
   $('map-menu-button').setAttribute('aria-expanded', String(!controls.hidden));
 };
+document.addEventListener('keydown', event => {
+  if (!$('map-view').hidden && event.ctrlKey && !event.altKey && !event.metaKey &&
+      event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    $('map-controls').hidden = false;
+    $('map-menu-button').setAttribute('aria-expanded', 'true');
+    $('find-star').focus();
+    $('find-star').select();
+  }
+});
 $('find-star').addEventListener('input', () => {
   const term = $('find-star').value.trim().toLowerCase(), list = $('star-names');
   list.replaceChildren();

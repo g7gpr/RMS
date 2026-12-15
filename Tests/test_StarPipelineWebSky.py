@@ -625,10 +625,20 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
               const button = doc.getElementById('map-menu-button');
               const controls = doc.getElementById('map-controls');
               const initiallyHidden = controls.hidden;
-              button.click();
+              const input = doc.getElementById('find-star');
+              input.value = 'old search';
+              const shortcut = new win.KeyboardEvent('keydown', {key: 'f', ctrlKey: true,
+                bubbles: true, cancelable: true});
+              doc.dispatchEvent(shortcut);
+              const shortcutOpened = shortcut.defaultPrevented && !controls.hidden &&
+                button.getAttribute('aria-expanded') === 'true' && doc.activeElement === input &&
+                input.selectionStart === 0 && input.selectionEnd === input.value.length;
+              const repeatShortcut = new win.KeyboardEvent('keydown', {key: 'F', ctrlKey: true,
+                bubbles: true, cancelable: true});
+              input.dispatchEvent(repeatShortcut);
+              const shortcutStayedOpen = repeatShortcut.defaultPrevented && !controls.hidden;
               let opened = null;
               win.open = url => { opened = url; };
-              const input = doc.getElementById('find-star');
               input.value = 'target';
               input.dispatchEvent(new Event('input'));
               input.dispatchEvent(new Event('change'));
@@ -702,7 +712,8 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                 canvas.width === win.innerWidth && canvas.height === win.innerHeight &&
                 doc.getElementById('status').textContent === '' &&
                 win.getComputedStyle(doc.getElementById('page-nav')).display === 'none' &&
-                initiallyHidden && controls.hidden && button.getAttribute('aria-expanded') === 'false' &&
+                initiallyHidden && shortcutOpened && shortcutStayedOpen && controls.hidden &&
+                button.getAttribute('aria-expanded') === 'false' &&
                 centered && noOpen && opened === null && initialCoordinates &&
                 movedCoordinates && hiddenCoordinates && zoomedIn && zoomedOut && maxZoom &&
                 minZoom && continuedPan && pinchDidNotOpen && cancelledDidNotOpen &&
@@ -714,6 +725,12 @@ def test_sky_view_loads_in_browser(tmp_path, monkeypatch):
                     !current.getElementById('curve-view') || current.getElementById('curve-view').hidden) return;
                 clearInterval(curveTimer);
                 const curveWin = frame.contentWindow, graph = current.getElementById('curve');
+                const curveShortcut = new curveWin.KeyboardEvent('keydown', {key: 'f', ctrlKey: true,
+                  bubbles: true, cancelable: true});
+                current.dispatchEvent(curveShortcut);
+                if (curveShortcut.defaultPrevented) {
+                  document.getElementById('result').textContent = 'FAIL: curve shortcut'; return;
+                }
                 const graphContext = graph.getContext('2d'), graphTexts = [];
                 const yTicks = [], graphBounds = [], graphRectStroke = graphContext.strokeRect;
                 graphContext.strokeRect = function(x, y, width, height) {
